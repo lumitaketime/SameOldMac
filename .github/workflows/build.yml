@@ -1,0 +1,84 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0.0-dev" >> "$GITHUB_ENV"
+          fi
+          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Build app
+        run: ./scripts/build-app.sh
+
+      - name: Test — full black bar
+        run: |
+          BIN=build/SameOldMac.app/Contents/MacOS/SameOldMac
+          OUT=$("$BIN" --render docs/sample-wallpaper.jpg /tmp/nb-full --size 3024x1986 --band 48 --mode fullBar)
+          sips -g pixelWidth -g pixelHeight "$OUT" | tee /tmp/dims.txt
+          grep -q "pixelWidth: 3024" /tmp/dims.txt
+          grep -q "pixelHeight: 1986" /tmp/dims.txt
+
+      - name: Test — classic notch
+        run: |
+          BIN=build/SameOldMac.app/Contents/MacOS/SameOldMac
+          OUT=$("$BIN" --render docs/sample-wallpaper.jpg /tmp/nb-notch --size 3472x2266 --band 48 --mode classicNotch --gap 808,928 --notch-width 185)
+          sips -g pixelWidth -g pixelHeight "$OUT" | tee /tmp/dims.txt
+          grep -q "pixelWidth: 3472" /tmp/dims.txt
+
+      - name: Test — classic notch + translucent menu bar
+        run: |
+          BIN=build/SameOldMac.app/Contents/MacOS/SameOldMac
+          OUT=$("$BIN" --render docs/sample-wallpaper.jpg /tmp/nb-frosted --size 3024x1986 --band 44 --mode classicNotchFrosted --gap 697,815 --notch-height 41)
+          sips -g pixelWidth -g pixelHeight "$OUT" | tee /tmp/dims.txt
+          grep -q "pixelHeight: 1986" /tmp/dims.txt
+          OUT=$("$BIN" --render docs/sample-wallpaper.jpg /tmp/nb-frosted-dark --size 3024x1986 --band 44 --mode classicNotchFrosted --dark)
+          test -s "$OUT"
+
+      - name: Upload test renders
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-renders
+          path: /tmp/nb-*
+
+      - name: Test — dynamic wallpaper keeps its frames (if the runner has one)
+        run: |
+          BIN=build/SameOldMac.app/Contents/MacOS/SameOldMac
+          SRC=""
+          for f in "/System/Library/Desktop Pictures"/*.heic; do
+            [ -f "$f" ] || continue
+            if "$BIN" --inspect "$f" | grep -q "desktopMetadata=true"; then SRC="$f"; break; fi
+          done
+          if [ -z "$SRC" ]; then echo "No dynamic wallpaper on this runner, skipping"; exit 0; fi
+          echo "Using: $SRC"; "$BIN" --inspect "$SRC"
+          OUT=$("$BIN" --render "$SRC" /tmp/nb-dynamic --size 3024x1964 --band 38)
+          "$BIN" --inspect "$OUT" | tee /tmp/info.txt
+          grep -q "desktopMetadata=true" /tmp/info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SameOldMac
+          path: build/SameOldMac.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/SameOldMac.zip
+          generate_release_notes: true

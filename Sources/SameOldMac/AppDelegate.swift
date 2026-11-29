@@ -1,0 +1,249 @@
+import AppKit
+import ServiceManagement
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+    private let manager = WallpaperManager()
+    private let settings = Settings.shared
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            let symbol = NSImage(systemSymbolName: "rectangle.topthird.inset.filled", accessibilityDescription: "SameOldMac")
+                ?? NSImage(systemSymbolName: "menubar.rectangle", accessibilityDescription: "SameOldMac")
+            if let symbol {
+                symbol.isTemplate = true
+                button.image = symbol
+            } else {
+                button.title = "▀"
+            }
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        statusItem.isVisible = !settings.hideMenuIcon
+
+        manager.start()
+    }
+
+    /// 圖示隱藏時，從「應用程式」或 Spotlight 再打開一次 SameOldMac → 圖示重新出現並打開選單
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if settings.hideMenuIcon || !statusItem.isVisible {
+            settings.hideMenuIcon = false
+            statusItem.isVisible = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            Task { @MainActor in self?.statusItem.button?.performClick(nil) }
+        }
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if settings.restoreOnQuit { manager.restoreAll() }
+    }
+
+    // MARK: - 選單（每次打開時重建，狀態永遠是最新的）
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        let status = NSMenuItem(title: manager.statusText, action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
+
+        menu.addItem(item(L("偽裝成舊款（隱藏靈動島）", "Disguise as old Mac (hide Dynamic Island)"),
+                          #selector(toggleEnabled), key: "e", on: settings.enabled))
+
+        // 樣式
+        let modeMenu = NSMenu()
+        for mode in HideMode.allCases {
+            let it = item(mode.title, #selector(selectMode(_:)), on: settings.mode == mode)
+            it.representedObject = mode.rawValue
+            modeMenu.addItem(it)
+        }
+        menu.addItem(submenu(L("樣式", "Style"), modeMenu))
+
+        // 高度微調
+        let heightMenu = NSMenu()
+        for v in [-4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0] {
+            let title = v == 0 ? L("自動（選單列高度）", "Auto (menu bar height)")
+                               : String(format: "%+.0f pt", v)
+            let it = item(title, #selector(selectHeight(_:)), on: settings.extraHeight == v)
+            it.representedObject = v
+            heightMenu.addItem(it)
+        }
+        menu.addItem(submenu(L("高度微調", "Height adjustment"), heightMenu))
+
+        // 瀏海寬度（只在仿舊款瀏海樣式有意義）
+        let widthMenu = NSMenu()
+        for v in [0.0, 160, 180, 200, 220, 240, 280] {
+            let title = v == 0 ? L("自動（舊款瀏海實體寬度）", "Auto (old notch's physical width)")
+                               : String(format: "%.0f pt", v)
+            let it = item(title, #selector(selectWidth(_:)), on: settings.notchWidth == v)
+            it.representedObject = v
+            widthMenu.addItem(it)
+        }
+        let widthItem = submenu(L("瀏海寬度", "Notch width"), widthMenu)
+        widthItem.isEnabled = settings.mode.drawsNotch
+        menu.addItem(widthItem)
+
+        // 背面發光 Apple 標誌
+        let logoMenu = NSMenu()
+        let proled = NSScreen.screens.contains { $0.looksLikePROLED }
+        if !proled {
+            let note = NSMenuItem(title: L("（沒偵測到 PROLED 機型，可能沒有作用）",
+                                           "(No PROLED display detected – may have no effect)"),
+                                  action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            logoMenu.addItem(note)
+        }
+        logoMenu.addItem(item(L("關閉發光（舊機沒有發光）", "Turn glow off (old Macs don't glow)"),
+                              #selector(logoOff), on: settings.logoGlowOff == true))
+        logoMenu.addItem(item(L("恢復預設（隨螢幕亮度發光）", "Restore default (glows with brightness)"),
+                              #selector(logoDefault), on: settings.logoGlowOff == false))
+        menu.addItem(submenu(L("背面 Apple 標誌", "Rear Apple logo"), logoMenu))
+
+        menu.addItem(.separator())
+        menu.addItem(item(L("也套用到外接螢幕", "Also apply to external displays"),
+                          #selector(toggleExternal), on: settings.includeExternal))
+        menu.addItem(item(L("結束時還原原本的桌布", "Restore original wallpaper on quit"),
+                          #selector(toggleRestoreOnQuit), on: settings.restoreOnQuit))
+        menu.addItem(item(L("隱藏選單列圖示…", "Hide menu bar icon…"), #selector(hideIcon)))
+        menu.addItem(item(L("登入時自動啟動", "Launch at login"),
+                          #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
+
+        menu.addItem(.separator())
+        menu.addItem(item(L("立即重新整理", "Refresh now"), #selector(refreshNow), key: "r"))
+        menu.addItem(item(L("螢幕量測資料…", "Display measurements…"), #selector(showDiagnostics)))
+        menu.addItem(item(L("開啟產生的桌布資料夾", "Show generated wallpapers"), #selector(openFolder)))
+        menu.addItem(item(L("專案網頁（GitHub）", "Project page (GitHub)"), #selector(openProject)))
+        menu.addItem(.separator())
+        menu.addItem(item(L("結束 SameOldMac", "Quit SameOldMac"), #selector(quit), key: "q"))
+    }
+
+    private func item(_ title: String, _ action: Selector, key: String = "", on: Bool = false) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        it.target = self
+        it.state = on ? .on : .off
+        return it
+    }
+
+    private func submenu(_ title: String, _ sub: NSMenu) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        it.submenu = sub
+        return it
+    }
+
+    // MARK: - 動作
+
+    @objc private func toggleEnabled() {
+        settings.enabled.toggle()
+        if settings.enabled { manager.forceRefresh() } else { manager.restoreAll() }
+    }
+
+    @objc private func selectMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = HideMode(rawValue: raw) else { return }
+        settings.mode = mode
+        manager.forceRefresh()
+    }
+
+    @objc private func selectHeight(_ sender: NSMenuItem) {
+        guard let v = sender.representedObject as? Double else { return }
+        settings.extraHeight = v
+        manager.forceRefresh()
+    }
+
+    @objc private func selectWidth(_ sender: NSMenuItem) {
+        guard let v = sender.representedObject as? Double else { return }
+        settings.notchWidth = v
+        manager.forceRefresh()
+    }
+
+    @objc private func toggleExternal() {
+        settings.includeExternal.toggle()
+        manager.forceRefresh()
+    }
+
+    @objc private func toggleRestoreOnQuit() {
+        settings.restoreOnQuit.toggle()
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            showAlert(L("無法設定登入時啟動", "Couldn't change the login item"),
+                      L("請先把 SameOldMac.app 移到「應用程式」資料夾再試一次。\n\n",
+                        "Move SameOldMac.app into /Applications and try again.\n\n") + error.localizedDescription)
+        }
+    }
+
+    @objc private func hideIcon() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L("隱藏 SameOldMac 的選單列圖示？", "Hide the SameOldMac menu bar icon?")
+        alert.informativeText = L(
+            "隱藏後 SameOldMac 仍會在背景繼續運作。\n\n要再叫出設定：到「應用程式」資料夾（或用 Spotlight 搜尋）再打開一次 SameOldMac，圖示就會出現並打開選單。",
+            "SameOldMac keeps running in the background.\n\nTo get the settings back, open SameOldMac again from Applications (or Spotlight); the icon reappears with its menu open.")
+        alert.addButton(withTitle: L("隱藏", "Hide"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        settings.hideMenuIcon = true
+        statusItem.isVisible = false
+    }
+
+    @objc private func logoOff() { setLogo(off: true) }
+    @objc private func logoDefault() { setLogo(off: false) }
+
+    private func setLogo(off: Bool) {
+        switch LogoLight.setGlow(off: off) {
+        case .done:
+            settings.logoGlowOff = off
+        case .cancelled:
+            break
+        case .failed(let message):
+            showAlert(L("無法變更 Apple 標誌發光", "Couldn't change the Apple logo light"), message)
+        }
+    }
+
+    @objc private func showDiagnostics() {
+        let text = NSScreen.screens.map { $0.diagnostics }.joined(separator: "\n\n")
+            + "\n\n" + L("高度微調：", "Height adjustment: ") + String(format: "%+.0f pt", settings.extraHeight)
+            + "\n" + L("樣式：", "Style: ") + settings.mode.title
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L("螢幕量測資料", "Display measurements")
+        alert.informativeText = text
+        alert.addButton(withTitle: L("拷貝", "Copy"))
+        alert.addButton(withTitle: L("關閉", "Close"))
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+    }
+
+    @objc private func refreshNow() { manager.forceRefresh() }
+
+    @objc private func openFolder() {
+        try? FileManager.default.createDirectory(at: manager.outputDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(manager.outputDir)
+    }
+
+    @objc private func openProject() { NSWorkspace.shared.open(projectURL) }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    private func showAlert(_ title: String, _ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
+    }
+}
