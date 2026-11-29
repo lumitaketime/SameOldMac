@@ -1,14 +1,16 @@
 import Foundation
 
-/// 介面語言：選單裡可選「自動／繁體中文／English」。自動 = 系統偏好語言是中文就用中文，其他一律英文。
+/// 介面語言：選單裡可選「自動／繁體中文／English／日本語」。
+/// 自動 = 系統偏好語言是中文就用中文、日文就用日文，其他一律英文。
 enum UILanguage: String, CaseIterable {
-    case auto, zh, en
+    case auto, zh, en, ja
 
     var title: String {
         switch self {
         case .auto: return L("自動（跟隨系統）", "Automatic (system)")
         case .zh: return "繁體中文"
         case .en: return "English"
+        case .ja: return "日本語"
         }
     }
 
@@ -16,18 +18,28 @@ enum UILanguage: String, CaseIterable {
         get { UILanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "language") }
     }
-}
 
-var isChinese: Bool {
-    switch UILanguage.current {
-    case .zh: return true
-    case .en: return false
-    case .auto: return Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    /// 實際使用的語言
+    static var resolved: UILanguage {
+        if current != .auto { return current }
+        let pref = Locale.preferredLanguages.first ?? "en"
+        if pref.hasPrefix("zh") { return .zh }
+        if pref.hasPrefix("ja") { return .ja }
+        return .en
     }
 }
 
-/// 小型在地化工具：L("中文", "English")
-func L(_ zh: String, _ en: String) -> String { isChinese ? zh : en }
+var isChinese: Bool { UILanguage.resolved == .zh }
+
+/// 在地化：L("中文", "English")；日文從 Japanese.swift 的對照表用英文原句查，
+/// 含變數的句子直接傳 ja: 參數。
+func L(_ zh: String, _ en: String, ja: String? = nil) -> String {
+    switch UILanguage.resolved {
+    case .zh: return zh
+    case .ja: return ja ?? japanese[en] ?? en
+    default: return en
+    }
+}
 
 /// 專案與作者網址
 let authorURL = URL(string: "https://github.com/lumitaketime")!
@@ -71,6 +83,7 @@ final class Settings {
             "includeExternal": false,   // 預設只處理內建螢幕
             "restoreOnQuit": true,
             "hideMenuIcon": false,
+            "alwaysOverlay": false,
         ])
     }
 
@@ -104,6 +117,12 @@ final class Settings {
     var restoreOnQuit: Bool {
         get { d.bool(forKey: "restoreOnQuit") }
         set { d.set(newValue, forKey: "restoreOnQuit") }
+    }
+
+    /// 一律用浮層（不改桌布）。預設只有影片桌布才用浮層。
+    var alwaysOverlay: Bool {
+        get { d.bool(forKey: "alwaysOverlay") }
+        set { d.set(newValue, forKey: "alwaysOverlay") }
     }
 
     /// 隱藏選單列上的 SameOldMac 圖示（再從「應用程式」打開一次就會出現）

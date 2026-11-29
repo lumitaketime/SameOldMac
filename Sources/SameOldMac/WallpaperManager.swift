@@ -14,6 +14,9 @@ final class WallpaperManager {
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private(set) var lastError: String?
+    let overlay = OverlayController()
+    /// 每個螢幕目前用哪種方式遮蔽（給量測資料顯示）
+    private(set) var methodByDisplay: [CGDirectDisplayID: String] = [:]
 
     let outputDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -74,13 +77,18 @@ final class WallpaperManager {
     // MARK: - 主流程
 
     func refresh() {
+        overlay.prune(keeping: Set(NSScreen.screens.map { $0.displayID }))
         guard settings.enabled else {
             restore(screens: NSScreen.screens)
+            overlay.hideAll()
+            methodByDisplay.removeAll()
             return
         }
         let targets = NSScreen.screens.filter { settings.includeExternal || $0.isBuiltIn }
         if !settings.includeExternal {
-            restore(screens: NSScreen.screens.filter { !$0.isBuiltIn })
+            let others = NSScreen.screens.filter { !$0.isBuiltIn }
+            restore(screens: others)
+            for s in others { overlay.hide(s.displayID); methodByDisplay[s.displayID] = nil }
         }
         for screen in targets { process(screen) }
     }
@@ -92,6 +100,18 @@ final class WallpaperManager {
     private func process(_ screen: NSScreen) {
         guard let current = ws.desktopImageURL(for: screen) else { return }
         let currentIsOurs = isGenerated(current)
+
+        // 影片桌布，或使用者選了「一律用浮層」→ 桌布不動，改用浮層
+        if settings.alwaysOverlay || (!currentIsOurs && Self.isVideoWallpaper(current)) {
+            if currentIsOurs { restore(screens: [screen]) }
+            let dummy = OriginalInfo(path: current.path, options: [:])
+            overlay.show(on: screen, spec: RenderSpec.make(for: screen, original: dummy, settings: settings))
+            methodByDisplay[screen.displayID] = "overlay"
+            lastError = nil
+            return
+        }
+        overlay.hide(screen.displayID)
+        methodByDisplay[screen.displayID] = "wallpaper"
 
         // 找出「原始桌布」
         let info: OriginalInfo
@@ -179,7 +199,24 @@ final class WallpaperManager {
         }
     }
 
-    func restoreAll() { restore(screens: NSScreen.screens) }
+    func restoreAll() {
+        restore(screens: NSScreen.screens)
+        overlay.hideAll()
+    }
+
+    /// 量測資料用：每個螢幕的桌布位置與遮蔽方式
+    var wallpaperReport: String {
+        NSScreen.screens.map { s in
+            let path = ws.desktopImageURL(for: s)?.path ?? "?"
+            let method: String
+            switch methodByDisplay[s.displayID] {
+            case "overlay": method = L("浮層（桌布不動）", "Overlay (wallpaper untouched)")
+            case "wallpaper": method = L("合成到桌布", "Composited into wallpaper")
+            default: method = L("未套用", "Not applied")
+            }
+            return "\(s.localizedName)\n" + L("桌布：", "Wallpaper: ") + path + "\n" + L("遮蔽方式：", "Method: ") + method
+        }.joined(separator: "\n\n")
+    }
 
     // MARK: - 狀態
 
@@ -187,9 +224,9 @@ final class WallpaperManager {
         if !settings.enabled { return L("已暫停", "Paused") }
         if let lastError { return "⚠︎ " + lastError }
         let n = NSScreen.screens.filter { s in
-            ws.desktopImageURL(for: s).map(isGenerated) ?? false
+            (ws.desktopImageURL(for: s).map(isGenerated) ?? false) || overlay.activeDisplays.contains(s.displayID)
         }.count
-        return n > 0 ? L("已套用到 \(n) 個螢幕", "Active on \(n) display(s)")
+        return n > 0 ? L("已套用到 \(n) 個螢幕", "Active on \(n) display(s)", ja: "\(n)台のディスプレイに適用中")
                      : L("處理中…", "Working…")
     }
 

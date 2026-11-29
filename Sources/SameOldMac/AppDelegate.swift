@@ -121,6 +121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           #selector(toggleExternal), on: settings.includeExternal))
         menu.addItem(item(L("結束時還原原本的桌布", "Restore original wallpaper on quit"),
                           #selector(toggleRestoreOnQuit), on: settings.restoreOnQuit))
+        menu.addItem(item(L("一律用浮層（不改桌布）", "Always use overlay (keep wallpaper as is)"),
+                          #selector(toggleOverlay), on: settings.alwaysOverlay))
         menu.addItem(item(L("隱藏選單列圖示…", "Hide menu bar icon…"), #selector(hideIcon)))
         menu.addItem(item(L("登入時自動啟動", "Launch at login"),
                           #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
@@ -132,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             it.representedObject = lang.rawValue
             langMenu.addItem(it)
         }
-        menu.addItem(submenu("Language 語言", langMenu))
+        menu.addItem(submenu("Language · 語言 · 言語", langMenu))
 
         menu.addItem(.separator())
         menu.addItem(item(L("立即重新整理", "Refresh now"), #selector(refreshNow), key: "r"))
@@ -237,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let text = NSScreen.screens.map { $0.diagnostics }.joined(separator: "\n\n")
             + "\n\n" + L("高度微調：", "Height adjustment: ") + String(format: "%+.0f pt", settings.extraHeight)
             + "\n" + L("樣式：", "Style: ") + settings.mode.title
+            + "\n\n" + manager.wallpaperReport
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = L("螢幕量測資料", "Display measurements")
@@ -247,6 +250,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
+    }
+
+    @objc private func toggleOverlay() {
+        settings.alwaysOverlay.toggle()
+        manager.forceRefresh()
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {

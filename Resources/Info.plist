@@ -8,6 +8,7 @@
     <array>
         <string>en</string>
         <string>zh_TW</string>
+        <string>ja</string>
     </array>
     <key>CFBundleDisplayName</key>
     <string>SameOldMac</string>

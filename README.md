@@ -13,6 +13,7 @@
 <p align="center">
   <a href="../../releases/latest">Download</a> ·
   <a href="README.zh-TW.md">繁體中文</a> ·
+  <a href="README.ja.md">日本語</a> ·
   Made in Taiwan 🇹🇼 by <a href="https://github.com/lumitaketime">lumitaketime</a>
 </p>
 
@@ -41,11 +42,12 @@ So I made SameOldMac to keep my new Mac looking like the old one, and I'm sharin
   - **③ Black menu bar**: the whole menu bar goes black and the island disappears
 - **Turn off the glowing rear Apple logo.** Old MacBooks don't have one. SameOldMac uses [Apple's documented method](https://support.apple.com/en-us/149248). macOS asks for your admin password; the app never sees it.
 - **Keeps dynamic wallpapers dynamic.** Time-of-day and light/dark HEIC wallpapers still change after processing.
+- **Works with video (aerial) wallpapers too.** These can't be edited, so SameOldMac leaves them alone and draws the notch on a click-through overlay that sits just above the wallpaper and below every window. You can also choose to always use the overlay.
 - **Respects your wallpaper settings:** fill, fit, stretch, and center.
 - **One-click restore.** Pausing or quitting puts your original wallpaper back. Your original files are never modified.
 - **Hide the menu bar icon.** Nothing in the menu bar gives it away.
 - **Display measurements:** menu bar height, camera position, and black band height, so you can check the numbers.
-- Fine-tune the height and notch width. Built-in display only by default. Launch at login. English and Traditional Chinese.
+- Fine-tune the height and notch width. Built-in display only by default. Launch at login. English, Traditional Chinese and Japanese.
 
 ## Install
 
@@ -78,7 +80,8 @@ bash scripts/build-app.sh --install
 | Restore original wallpaper on quit | On by default |
 | Hide menu bar icon… | Hides SameOldMac's own icon. Open SameOldMac again from Applications or Spotlight to bring it back. |
 | Launch at login | Move the app to Applications first |
-| Language 語言 | Automatic / 繁體中文 / English |
+| Always use overlay | Never change the wallpaper; draw the notch on an overlay instead |
+| Language · 語言 · 言語 | Automatic / 繁體中文 / English / 日本語 |
 | Display measurements… | Shows the measured values and lets you copy them |
 | About SameOldMac | Version, credits and license |
 
@@ -87,7 +90,7 @@ bash scripts/build-app.sh --install
 - **An expanded Dynamic Island.** Live Activities such as music, AirDrop, and calls grow the island, and macOS draws them on top of the wallpaper.
 - **The fake notch may be slightly taller than the old one.** Width and corners match, but it has to reach below the lower camera.
 - **Full-screen apps, an auto-hidden menu bar, and Reduce Transparency.** In these cases the wallpaper isn't visible behind the menu bar.
-- **Video (aerial) wallpapers** can't be processed. Use a still image or a dynamic HEIC wallpaper instead.
+- **Black menu bar style on a video wallpaper** uses the overlay, and macOS may still pick dark menu bar text for a light video. The classic notch styles don't have this problem.
 - Hardware differences such as the touchscreen and the lighter body 😉
 - The Apple logo setting applies to every user account on the Mac and carries over when you migrate to a new Mac.
 
