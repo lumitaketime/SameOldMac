@@ -119,19 +119,32 @@ final class Settings {
     }
 
     /// 產生出來的桌布檔名 → 原始桌布資訊（用來還原、或設定改變時重畫）
+    /// 存成 ~/Library/Application Support/SameOldMac/originals.json，跟產生的桌布放在一起，
+    /// 這樣就算 App 改版、設定被重置，也找得回原本的桌布。
     var originals: [String: OriginalInfo] {
         get {
-            guard let data = d.data(forKey: "originals"),
-                  let map = try? JSONDecoder().decode([String: OriginalInfo].self, from: data)
-            else { return [:] }
-            return map
+            if let data = try? Data(contentsOf: Self.originalsFile),
+               let map = try? JSONDecoder().decode([String: OriginalInfo].self, from: data) {
+                return map
+            }
+            // 舊版存在 UserDefaults
+            if let data = d.data(forKey: "originals"),
+               let map = try? JSONDecoder().decode([String: OriginalInfo].self, from: data) {
+                return map
+            }
+            return [:]
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                d.set(data, forKey: "originals")
-            }
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            try? FileManager.default.createDirectory(at: Self.originalsFile.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? data.write(to: Self.originalsFile, options: .atomic)
         }
     }
+
+    static let originalsFile: URL = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("SameOldMac/originals.json")
 }
 
 /// 原始桌布的路徑與顯示方式
