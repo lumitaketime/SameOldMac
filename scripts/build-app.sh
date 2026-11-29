@@ -53,7 +53,7 @@ for attempt in 1 2 3; do
 done
 rm -rf "$STAGE"
 
-echo "✓ 完成：$APP、$OUT/$APP_NAME.zip、$OUT/$APP_NAME.dmg"
+echo "✓ 完成：${APP}、$OUT/$APP_NAME.zip、$OUT/$APP_NAME.dmg"
 
 if [ "${1:-}" = "--install" ]; then
     pkill -x "$APP_NAME" 2>/dev/null || true
