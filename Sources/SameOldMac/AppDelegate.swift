@@ -9,22 +9,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = statusItem.button {
-            let symbol = NSImage(systemSymbolName: "rectangle.topthird.inset.filled", accessibilityDescription: "SameOldMac")
-                ?? NSImage(systemSymbolName: "menubar.rectangle", accessibilityDescription: "SameOldMac")
-            if let symbol {
-                symbol.isTemplate = true
-                button.image = symbol
-            } else {
-                button.title = "▀"
-            }
-        }
+        statusItem.button?.image = Self.makeStatusIcon()
+        statusItem.button?.setAccessibilityLabel("SameOldMac")
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
         statusItem.isVisible = !settings.hideMenuIcon
 
         manager.start()
+    }
+
+    /// 選單列圖示：一個有瀏海的小螢幕（template image，會自動配合深淺色選單列）
+    private static func makeStatusIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 20, height: 16), flipped: false) { _ in
+            let screen = NSBezierPath(roundedRect: NSRect(x: 1.75, y: 2.75, width: 16.5, height: 10.5),
+                                      xRadius: 2.5, yRadius: 2.5)
+            screen.lineWidth = 1.5
+            NSColor.black.setStroke()
+            screen.stroke()
+            // 瀏海：從螢幕上緣垂下來
+            let notch = NSBezierPath(roundedRect: NSRect(x: 7, y: 9.5, width: 6, height: 4.5), xRadius: 1.3, yRadius: 1.3)
+            NSColor.black.setFill()
+            notch.fill()
+            NSBezierPath(rect: NSRect(x: 7, y: 12, width: 6, height: 2)).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     /// 圖示隱藏時，從「應用程式」或 Spotlight 再打開一次 SameOldMac → 圖示重新出現並打開選單
@@ -114,11 +125,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item(L("登入時自動啟動", "Launch at login"),
                           #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
 
+        // 介面語言（標題固定雙語，切錯語言也找得回來）
+        let langMenu = NSMenu()
+        for lang in UILanguage.allCases {
+            let it = item(lang.title, #selector(selectLanguage(_:)), on: UILanguage.current == lang)
+            it.representedObject = lang.rawValue
+            langMenu.addItem(it)
+        }
+        menu.addItem(submenu("Language 語言", langMenu))
+
         menu.addItem(.separator())
         menu.addItem(item(L("立即重新整理", "Refresh now"), #selector(refreshNow), key: "r"))
         menu.addItem(item(L("螢幕量測資料…", "Display measurements…"), #selector(showDiagnostics)))
         menu.addItem(item(L("開啟產生的桌布資料夾", "Show generated wallpapers"), #selector(openFolder)))
         menu.addItem(item(L("專案網頁（GitHub）", "Project page (GitHub)"), #selector(openProject)))
+        menu.addItem(item(L("關於 SameOldMac", "About SameOldMac"), #selector(showAbout)))
         menu.addItem(.separator())
         menu.addItem(item(L("結束 SameOldMac", "Quit SameOldMac"), #selector(quit), key: "q"))
     }
@@ -226,6 +247,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let lang = UILanguage(rawValue: raw) else { return }
+        UILanguage.current = lang
+    }
+
+    /// 關於（版權）頁
+    @objc private func showAbout() {
+        let center = NSMutableParagraphStyle()
+        center.alignment = .center
+        center.paragraphSpacing = 4
+        let base: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: center,
+        ]
+        func text(_ s: String) -> NSAttributedString { NSAttributedString(string: s, attributes: base) }
+        func link(_ s: String, _ url: URL) -> NSAttributedString {
+            var a = base
+            a[.link] = url
+            return NSAttributedString(string: s, attributes: a)
+        }
+
+        let credits = NSMutableAttributedString()
+        credits.append(text(L("把新的 MacBook Pro 偽裝成舊款\n\n", "Make your new MacBook Pro look like the old one\n\n")))
+        credits.append(text(L("製作：", "Made by ")))
+        credits.append(link("lumitaketime", authorURL))
+        credits.append(text(L("　來自台灣 🇹🇼\n", " in Taiwan 🇹🇼\n")))
+        credits.append(text(L("程式碼：", "Code: ")))
+        credits.append(link("MIT License", URL(string: "https://github.com/lumitaketime/SameOldMac/blob/main/LICENSE")!))
+        credits.append(text(L("　圖示與文件：", " · Icon & docs: ")))
+        credits.append(link(L("創用CC 姓名標示 4.0", "CC BY 4.0"), URL(string: "https://creativecommons.org/licenses/by/4.0/")!))
+        credits.append(text("\n"))
+        credits.append(link("github.com/lumitaketime/SameOldMac", projectURL))
+
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "SameOldMac",
+            .credits: credits,
+        ])
     }
 
     @objc private func refreshNow() { manager.forceRefresh() }

@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set version
         run: |
@@ -26,6 +26,12 @@ jobs:
 
       - name: Build app
         run: ./scripts/build-app.sh
+
+      - name: Check bundle
+        run: |
+          test -f build/SameOldMac.app/Contents/Resources/AppIcon.icns
+          test -s build/SameOldMac.dmg
+          plutil -lint build/SameOldMac.app/Contents/Info.plist
 
       - name: Test — full black bar
         run: |
@@ -74,11 +80,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SameOldMac
-          path: build/SameOldMac.zip
+          path: |
+            build/SameOldMac.zip
+            build/SameOldMac.dmg
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/SameOldMac.zip
+          files: |
+            build/SameOldMac.dmg
+            build/SameOldMac.zip
           generate_release_notes: true

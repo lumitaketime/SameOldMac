@@ -3,13 +3,18 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_TW</string>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh_TW</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>SameOldMac</string>
     <key>CFBundleExecutable</key>
     <string>SameOldMac</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.sameoldmac.SameOldMac</string>
+    <string>io.github.lumitaketime.SameOldMac</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -29,6 +34,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>MIT License</string>
+    <string>© 2026 lumitaketime · Made in Taiwan</string>
 </dict>
 </plist>

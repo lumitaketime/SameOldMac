@@ -39,7 +39,21 @@ echo "▸ 壓縮 …"
 rm -f "$OUT/$APP_NAME.zip"
 (cd "$OUT" && ditto -c -k --keepParent "$APP_NAME.app" "$APP_NAME.zip")
 
-echo "✓ 完成：$APP"
+echo "▸ 製作 DMG 安裝檔 …"
+STAGE="$OUT/dmg-stage"
+rm -rf "$STAGE" "$OUT/$APP_NAME.dmg"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+for attempt in 1 2 3; do
+    if hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$OUT/$APP_NAME.dmg" >/dev/null; then
+        break
+    fi
+    echo "  hdiutil 失敗，重試 ($attempt)…"; sleep 3
+done
+rm -rf "$STAGE"
+
+echo "✓ 完成：$APP、$OUT/$APP_NAME.zip、$OUT/$APP_NAME.dmg"
 
 if [ "${1:-}" = "--install" ]; then
     pkill -x "$APP_NAME" 2>/dev/null || true

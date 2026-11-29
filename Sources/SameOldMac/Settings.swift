@@ -1,12 +1,36 @@
 import Foundation
 
-/// 介面語言：系統偏好語言是中文就用中文，其他一律英文。
-let isChinese: Bool = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+/// 介面語言：選單裡可選「自動／繁體中文／English」。自動 = 系統偏好語言是中文就用中文，其他一律英文。
+enum UILanguage: String, CaseIterable {
+    case auto, zh, en
+
+    var title: String {
+        switch self {
+        case .auto: return L("自動（跟隨系統）", "Automatic (system)")
+        case .zh: return "繁體中文"
+        case .en: return "English"
+        }
+    }
+
+    static var current: UILanguage {
+        get { UILanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "language") }
+    }
+}
+
+var isChinese: Bool {
+    switch UILanguage.current {
+    case .zh: return true
+    case .en: return false
+    case .auto: return Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    }
+}
 
 /// 小型在地化工具：L("中文", "English")
 func L(_ zh: String, _ en: String) -> String { isChinese ? zh : en }
 
-/// 專案網址（上傳 GitHub 後改成你自己的帳號）
+/// 專案與作者網址
+let authorURL = URL(string: "https://github.com/lumitaketime")!
 let projectURL = URL(string: "https://github.com/lumitaketime/SameOldMac")!
 
 /// 遮蔽樣式

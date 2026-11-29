@@ -54,8 +54,10 @@ extension NSScreen {
     var diagnostics: String {
         let mm = physicalSizeMM
         let native = nativePixelSize.map { "\(Int($0.width))×\(Int($0.height))" } ?? "?"
-        let gap = cameraGap.map { String(format: "%.1f – %.1f（寬 %.1f pt）", $0.lowerBound, $0.upperBound,
-                                         $0.upperBound - $0.lowerBound) } ?? L("無", "none")
+        let gap = cameraGap.map {
+            String(format: L("%.1f – %.1f（寬 %.1f pt）", "%.1f – %.1f (width %.1f pt)"),
+                   $0.lowerBound, $0.upperBound, $0.upperBound - $0.lowerBound)
+        } ?? L("無", "none")
         let shape = RenderSpec.resolvedNotch(screen: self, widthSetting: Settings.shared.notchWidth, extraHeight: 0)
         let notchSize = String(format: "%.1f × %.1f pt", shape.width, shape.height)
         return [
