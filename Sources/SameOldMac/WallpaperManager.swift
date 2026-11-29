@@ -90,7 +90,27 @@ final class WallpaperManager {
             restore(screens: others)
             for s in others { overlay.hide(s.displayID); methodByDisplay[s.displayID] = nil }
         }
-        for screen in targets { process(screen) }
+        for screen in targets {
+            process(screen)
+            updateTopNotch(screen)
+        }
+        if !settings.includeExternal {
+            for s in NSScreen.screens where !s.isBuiltIn { overlay.hideTop(s.displayID) }
+        }
+    }
+
+    /// 仿瀏海樣式＋「瀏海蓋在最上層」：在選單列與動態島之上再畫一次瀏海，
+    /// 避免 macOS 的選單列白色漸層把黑色瀏海變灰，也蓋住動態島在深色桌布上的光暈。
+    private func updateTopNotch(_ screen: NSScreen) {
+        guard settings.mode.drawsNotch, settings.notchOnTop else {
+            overlay.hideTop(screen.displayID)
+            return
+        }
+        let dummy = OriginalInfo(path: "", options: [:])
+        var spec = RenderSpec.make(for: screen, original: dummy, settings: settings)
+        spec.notch.height += 2      // 多蓋一點，連光暈一起
+        spec.notch.width += 4
+        overlay.showTop(on: screen, spec: spec)
     }
 
     private func isGenerated(_ url: URL) -> Bool {

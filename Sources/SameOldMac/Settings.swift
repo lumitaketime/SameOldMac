@@ -84,6 +84,7 @@ final class Settings {
             "restoreOnQuit": true,
             "hideMenuIcon": false,
             "alwaysOverlay": false,
+            "notchOnTop": true,
         ])
     }
 
@@ -123,6 +124,12 @@ final class Settings {
     var alwaysOverlay: Bool {
         get { d.bool(forKey: "alwaysOverlay") }
         set { d.set(newValue, forKey: "alwaysOverlay") }
+    }
+
+    /// 瀏海另外畫在最上層（選單列與動態島之上）
+    var notchOnTop: Bool {
+        get { d.bool(forKey: "notchOnTop") }
+        set { d.set(newValue, forKey: "notchOnTop") }
     }
 
     /// 隱藏選單列上的 SameOldMac 圖示（再從「應用程式」打開一次就會出現）

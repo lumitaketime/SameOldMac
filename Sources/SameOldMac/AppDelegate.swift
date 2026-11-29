@@ -121,6 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           #selector(toggleExternal), on: settings.includeExternal))
         menu.addItem(item(L("結束時還原原本的桌布", "Restore original wallpaper on quit"),
                           #selector(toggleRestoreOnQuit), on: settings.restoreOnQuit))
+        let onTop = item(L("瀏海蓋在最上層（蓋過漸層與動態島光暈）", "Notch on top (covers the menu bar gradient and island glow)"),
+                         #selector(toggleNotchOnTop), on: settings.notchOnTop)
+        onTop.isEnabled = settings.mode.drawsNotch
+        menu.addItem(onTop)
         menu.addItem(item(L("一律用浮層（不改桌布）", "Always use overlay (keep wallpaper as is)"),
                           #selector(toggleOverlay), on: settings.alwaysOverlay))
         menu.addItem(item(L("隱藏選單列圖示…", "Hide menu bar icon…"), #selector(hideIcon)))
@@ -250,6 +254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
+    }
+
+    @objc private func toggleNotchOnTop() {
+        settings.notchOnTop.toggle()
+        manager.forceRefresh()
     }
 
     @objc private func toggleOverlay() {

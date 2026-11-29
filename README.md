@@ -80,6 +80,7 @@ bash scripts/build-app.sh --install
 | Restore original wallpaper on quit | On by default |
 | Hide menu bar icon… | Hides SameOldMac's own icon. Open SameOldMac again from Applications or Spotlight to bring it back. |
 | Launch at login | Move the app to Applications first |
+| Notch on top | Draws the notch above the menu bar and the island (on by default) |
 | Always use overlay | Never change the wallpaper; draw the notch on an overlay instead |
 | Language · 語言 · 言語 | Automatic / 繁體中文 / English / 日本語 |
 | Display measurements… | Shows the measured values and lets you copy them |
@@ -93,6 +94,13 @@ bash scripts/build-app.sh --install
 - **Black menu bar style on a video wallpaper** uses the overlay, and macOS may still pick dark menu bar text for a light video. The classic notch styles don't have this problem.
 - Hardware differences such as the touchscreen and the lighter body 😉
 - The Apple logo setting applies to every user account on the Mac and carries over when you migrate to a new Mac.
+
+## Known issues
+
+- **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. By default SameOldMac also draws the notch on the very top layer (menu: *Notch on top*), so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
+- **The Dynamic Island's glow.** On dark wallpapers, macOS draws a faint glowing outline around the island so it stays visible. The top-layer notch covers it; turn *Notch on top* off and it shows again. If you can still see the glow with it on, please [open an issue](../../issues).
+- **Things shown inside the island.** When the menu bar runs out of room, macOS tucks the extra icons into the island and shows a count; Live Activities appear there too. The top-layer notch hides them, but they're still there and still clickable. A menu bar organizer such as [Hidden Bar](https://github.com/dwarvesf/hidden), or fewer menu bar icons, keeps icons from being pushed into the island.
+- **The top-layer notch is wider than the island.** A menu bar icon that ends up right next to the centre can be covered. Narrow it with *Notch width*, or use fewer menu bar icons.
 
 ## How it works
 

@@ -6,6 +6,30 @@ import AppKit
 @MainActor
 final class OverlayController {
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
+    /// 最上層的瀏海：蓋過 macOS 選單列的白色漸層、動態島的光暈與它顯示的內容
+    private var topWindows: [CGDirectDisplayID: OverlayWindow] = [:]
+
+    func showTop(on screen: NSScreen, spec: RenderSpec) {
+        let id = screen.displayID
+        var notchOnly = spec
+        notchOnly.mode = .classicNotch          // 只畫瀏海，不畫選單列背景
+        let height = spec.notch.height + 2
+        let frame = NSRect(x: screen.frame.minX, y: screen.frame.maxY - height,
+                           width: screen.frame.width, height: height)
+        let window = topWindows[id] ?? {
+            let w = OverlayWindow(frame: frame, topmost: true)
+            topWindows[id] = w
+            return w
+        }()
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        window.overlayView.update(spec: notchOnly)
+        if !window.isVisible { window.orderFrontRegardless() }
+    }
+
+    func hideTop(_ id: CGDirectDisplayID) {
+        topWindows[id]?.orderOut(nil)
+        topWindows[id] = nil
+    }
 
     var activeDisplays: Set<CGDirectDisplayID> { Set(windows.keys) }
 
@@ -31,18 +55,20 @@ final class OverlayController {
 
     func hideAll() {
         for id in Array(windows.keys) { hide(id) }
+        for id in Array(topWindows.keys) { hideTop(id) }
     }
 
     /// 已經拔掉的螢幕
     func prune(keeping ids: Set<CGDirectDisplayID>) {
         for id in Array(windows.keys) where !ids.contains(id) { hide(id) }
+        for id in Array(topWindows.keys) where !ids.contains(id) { hideTop(id) }
     }
 }
 
 final class OverlayWindow: NSWindow {
     let overlayView: OverlayView
 
-    init(frame: NSRect) {
+    init(frame: NSRect, topmost: Bool = false) {
         overlayView = OverlayView(frame: NSRect(origin: .zero, size: frame.size))
         super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         isOpaque = false
@@ -50,9 +76,15 @@ final class OverlayWindow: NSWindow {
         hasShadow = false
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
-        // 桌布之上一層：比所有 App 視窗、桌面圖示都低
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if topmost {
+            // 最上層：選單列、動態島之上（只蓋瀏海那一小塊；滑鼠點擊會穿透）
+            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
+            collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        } else {
+            // 桌布之上一層：比所有 App 視窗、桌面圖示都低
+            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        }
         contentView = overlayView
     }
 

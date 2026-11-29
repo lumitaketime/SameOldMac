@@ -1,6 +1,7 @@
 /// 日文翻譯：key 是程式裡 L("中文", "English") 的英文原句。
 /// 想改日文用詞，直接改右邊就好。
 let japanese: [String: String] = [
+    "Notch on top (covers the menu bar gradient and island glow)": "ノッチを最前面に表示（メニューバーのグラデーションとDynamic Islandの光を隠す）",
     "Disguise as old Mac (hide Dynamic Island)": "旧型Macに見せる（Dynamic Islandを隠す）",
     "Style": "スタイル",
     "Auto (menu bar height)": "自動（メニューバーの高さ）",
