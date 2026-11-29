@@ -38,7 +38,7 @@ struct RenderSpec: Sendable {
     var scale: CGFloat
     /// 選單列區域高度（pt）：全黑或半透明的範圍
     var bandHeight: CGFloat
-    /// 靈動島 / 鏡頭在選單列中保留的水平範圍（pt，從螢幕左緣算起）
+    /// 動態島 / 鏡頭在選單列中保留的水平範圍（pt，從螢幕左緣算起）
     var gap: ClosedRange<CGFloat>?
     var mode: HideMode
     /// 仿瀏海外形（已確保蓋得住鏡頭）

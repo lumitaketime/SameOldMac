@@ -18,6 +18,14 @@
 
 ![Preview](docs/preview-en.png)
 
+## Why I made this
+
+This generation of MacBook Pro is wonderful: it's finally thin and light. But I didn't want everyone in the café staring at the glowing Apple logo on my lid, or everyone in the office noticing the Dynamic Island on my screen.
+
+So I made SameOldMac to keep my new Mac looking like the old one, and I'm sharing it with anyone else who'd like to keep their new Mac low-key.
+
+— [lumitaketime](https://github.com/lumitaketime), Taiwan
+
 ## Why it works
 
 - **Black OLED pixels are off.** The black SameOldMac paints is exactly as dark as the area around the camera, so there is no visible edge.

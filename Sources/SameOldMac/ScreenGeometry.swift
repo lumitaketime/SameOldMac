@@ -7,7 +7,7 @@ extension NSScreen {
 
     var isBuiltIn: Bool { CGDisplayIsBuiltin(displayID) != 0 }
 
-    /// 靈動島／瀏海在選單列上保留的水平範圍（pt，從這個螢幕左緣算起）
+    /// 動態島／瀏海在選單列上保留的水平範圍（pt，從這個螢幕左緣算起）
     var cameraGap: ClosedRange<CGFloat>? {
         guard let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea else { return nil }
         // 這兩個矩形可能是「全域座標」或「螢幕自身座標」，兩種都處理
@@ -67,7 +67,7 @@ extension NSScreen {
             L("實體尺寸：", "Physical size: ") + String(format: "%.0f×%.0f mm", mm.width, mm.height),
             L("選單列高度：", "Menu bar height: ") + String(format: "%.1f pt", menuBarHeight),
             L("安全區上緣（鏡頭底部）：", "Safe-area top (camera bottom): ") + String(format: "%.1f pt", safeAreaInsets.top),
-            L("靈動島保留區：", "Camera area: ") + gap,
+            L("動態島保留區：", "Camera area: ") + gap,
             L("→ 黑色區域高度：", "→ Black band height: ") + String(format: "%.1f pt", topBandHeight),
             L("→ 仿瀏海大小：", "→ Classic notch: ") + notchSize,
         ].joined(separator: "\n")

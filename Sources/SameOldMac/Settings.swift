@@ -67,7 +67,7 @@ final class Settings {
             "enabled": true,
             "mode": HideMode.classicNotch.rawValue,
             "extraHeight": 0.0,
-            "notchWidth": 0.0,          // 0 = 自動（依靈動島保留區寬度）
+            "notchWidth": 0.0,          // 0 = 自動（依動態島保留區寬度）
             "includeExternal": false,   // 預設只處理內建螢幕
             "restoreOnQuit": true,
             "hideMenuIcon": false,

@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(status)
         menu.addItem(.separator())
 
-        menu.addItem(item(L("偽裝成舊款（隱藏靈動島）", "Disguise as old Mac (hide Dynamic Island)"),
+        menu.addItem(item(L("偽裝成舊款（隱藏動態島）", "Disguise as old Mac (hide Dynamic Island)"),
                           #selector(toggleEnabled), key: "e", on: settings.enabled))
 
         // 樣式
