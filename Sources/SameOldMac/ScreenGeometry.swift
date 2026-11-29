@@ -50,6 +50,7 @@ extension NSScreen {
     }
 
     /// 給使用者核對用的量測資料
+    @MainActor
     var diagnostics: String {
         let mm = physicalSizeMM
         let native = nativePixelSize.map { "\(Int($0.width))×\(Int($0.height))" } ?? "?"
