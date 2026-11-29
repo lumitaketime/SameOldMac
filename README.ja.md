@@ -68,8 +68,13 @@ bash scripts/build-app.sh --install
 ## 既知の問題
 
 - **メニューバーの白いグラデーション**：最近の macOS は、明るい壁紙のときメニューバーの下に白いグラデーションを重ねて文字を読みやすくします。これは壁紙の上に描かれるため、壁紙に合成した黒が灰色になります。SameOldMac は標準でノッチを最前面にも描くので（メニュー「ノッチを最前面に表示」）、ノッチは真っ黒のままです。ただし「黒いメニューバー」「半透明メニューバー」は明るい壁紙で灰色っぽく見えることがあり、今のところ解決策はありません。
-- **Dynamic Island の光**：暗い壁紙のとき、macOS は Dynamic Island の周りにうっすら光る輪郭を描きます。最前面のノッチはこれを隠します。オフにすると見えるようになります。オンでも見える場合は [Issues](../../issues) で報告してください。
-- **メニューバーのアイコンが Dynamic Island にはみ出す**：アイコンが入りきらないと、macOS は残りを Dynamic Island にまとめて数字（例：「2」）を表示します。これはすべてのアプリより上に描かれるため、ノッチでは隠せない場合があります。アイコンがあふれないようにするのが解決策です。SameOldMac の「**メニューバーのアイコンを整理**」（[Hidden Bar](https://github.com/dwarvesf/hidden) と同じ仕組み）をオンにするか、Hidden Bar を使うか、アイコンを減らしてください。どちらか一方だけを使ってください。Dynamic Island 内のライブアクティビティも隠せません。
+- **Dynamic Island の光と中身は隠せません**：暗い壁紙のとき、macOS は Dynamic Island の周りにうっすら青い輪郭を描きます。また、ライブアクティビティや、macOS 27 で入りきらないメニューバーのアイコンをまとめる表示も Dynamic Island に出ます。これらは macOS がすべてのアプリのウインドウより上に描くため、アプリが使える最も高いレベルでもノッチはその下になります。輪郭をオフにする設定も見つかっていません。
+  - アイコンがあふれないようにするには：アイコンを減らす、「**メニューバーのアイコンを整理**」をオンにする（[Hidden Bar](https://github.com/dwarvesf/hidden) と同じ仕組み。どちらか一方だけ）、または次の非公式コマンドで間隔を詰めてから、ログアウトして再ログインしてください：
+    ```bash
+    defaults -currentHost write -globalDomain NSStatusItemSpacing -int 8
+    defaults -currentHost write -globalDomain NSStatusItemSelectionPadding -int 8
+    ```
+    元に戻すには `defaults -currentHost delete -globalDomain NSStatusItemSpacing`（`NSStatusItemSelectionPadding` も同様）。
 - **最前面のノッチは Dynamic Island より幅が広い**：中央付近にあるメニューバーのアイコンが隠れることがあります。「ノッチの幅」で狭くするか、アイコンを減らしてください。
 
 ## ライセンス

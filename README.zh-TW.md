@@ -102,8 +102,13 @@ bash scripts/build-app.sh --install
 ## 已知問題
 
 - **選單列的白色漸層**：新版 macOS 在淺色桌布上，會在選單列下方疊一層白色漸層讓文字好讀。這層蓋在桌布上面，所以合成進桌布的黑色會被染成灰色。SameOldMac 預設把瀏海另外畫在最上層（選單「瀏海蓋在最上層」），瀏海可以維持純黑；但「全黑選單列」「半透明選單列」的底色在淺色桌布上仍可能偏灰，目前無解。
-- **動態島的光暈**：桌布是深色時，macOS 會在動態島外圍加一圈淡淡的光暈外框，讓它在暗背景上看得見。最上層瀏海會蓋住這圈光暈；關掉「瀏海蓋在最上層」就會露出來。如果開著它仍看得到光暈，請到 [Issues](../../issues) 回報。
-- **選單列圖示被擠進動態島**：選單列圖示太多放不下時，macOS 會把多出來的圖示收進動態島，並顯示一個數字（例如「2」）。macOS 把它畫在所有 App 之上，SameOldMac 的瀏海可能蓋不住。解法是讓圖示不要多到溢出：打開 SameOldMac 的「**收納選單列圖示**」（跟 [Hidden Bar](https://github.com/dwarvesf/hidden) 同樣的原理），或直接用 Hidden Bar，或減少選單列圖示。兩者擇一使用就好，不要同時開。動態島裡的即時動態同樣無法隱藏。
+- **動態島的光暈與裡面的內容蓋不住**：桌布是深色時，macOS 會在動態島外圍加一圈淡淡的藍色外框，讓它在暗背景上看得見；動態島裡也會顯示即時動態，以及 macOS 27 用來收納「放不下的選單列圖示」的指示。這些都由 macOS 畫在所有 App 視窗之上，就算用 App 能用的最高層級，SameOldMac 的瀏海還是在它們下面。目前也找不到可以關掉那圈外框的設定。
+  - 想避免選單列圖示溢出：減少圖示、打開「**收納選單列圖示**」（跟 [Hidden Bar](https://github.com/dwarvesf/hidden) 同樣的原理，兩者擇一），或用下面這兩個非官方指令縮小圖示間距，再登出重新登入：
+    ```bash
+    defaults -currentHost write -globalDomain NSStatusItemSpacing -int 8
+    defaults -currentHost write -globalDomain NSStatusItemSelectionPadding -int 8
+    ```
+    要還原：`defaults -currentHost delete -globalDomain NSStatusItemSpacing`，`NSStatusItemSelectionPadding` 也一樣刪掉。
 - **最上層瀏海比動態島寬**：靠近中間的選單列圖示如果剛好排到瀏海底下，會被蓋住。可用「瀏海寬度」調窄，或減少選單列圖示。
 
 ## 原理

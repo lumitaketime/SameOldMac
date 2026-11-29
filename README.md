@@ -100,8 +100,13 @@ bash scripts/build-app.sh --install
 ## Known issues
 
 - **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. By default SameOldMac also draws the notch on the very top layer (menu: *Notch on top*), so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
-- **The Dynamic Island's glow.** On dark wallpapers, macOS draws a faint glowing outline around the island so it stays visible. The top-layer notch covers it; turn *Notch on top* off and it shows again. If you can still see the glow with it on, please [open an issue](../../issues).
-- **Menu bar icons spilling into the island.** When the menu bar runs out of room, macOS tucks the extra icons into the Dynamic Island and shows a count (for example "2"). macOS draws this above every app window, so the notch may not be able to cover it. The fix is to keep icons from overflowing: turn on SameOldMac's **Tidy menu bar icons** (same idea as [Hidden Bar](https://github.com/dwarvesf/hidden)), or use Hidden Bar itself, or show fewer menu bar icons. Use one of the two, not both. Live Activities inside the island can't be hidden either.
+- **The Dynamic Island's glow and contents can't be covered.** On dark wallpapers macOS draws a faint bluish outline around the island so it stays visible, and it also shows things inside the island (Live Activities, and on macOS 27 an indicator for menu bar icons that didn't fit). macOS draws all of this above every app window; even at the highest window level an app can use, SameOldMac's notch stays underneath. We couldn't find any setting that turns the outline off.
+  - To keep menu bar icons from overflowing: use fewer icons, turn on **Tidy menu bar icons** (same idea as [Hidden Bar](https://github.com/dwarvesf/hidden); use one or the other, not both), or tighten the icon spacing with these undocumented commands, then log out and back in:
+    ```bash
+    defaults -currentHost write -globalDomain NSStatusItemSpacing -int 8
+    defaults -currentHost write -globalDomain NSStatusItemSelectionPadding -int 8
+    ```
+    To undo: `defaults -currentHost delete -globalDomain NSStatusItemSpacing` and the same for `NSStatusItemSelectionPadding`.
 - **The top-layer notch is wider than the island.** A menu bar icon that ends up right next to the centre can be covered. Narrow it with *Notch width*, or use fewer menu bar icons.
 
 ## How it works
