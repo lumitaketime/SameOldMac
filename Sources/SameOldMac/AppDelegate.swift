@@ -5,6 +5,7 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let manager = WallpaperManager()
+    private let tidy = MenuBarTidy()
     private let settings = Settings.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -15,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         statusItem.isVisible = !settings.hideMenuIcon
+        tidy.start()      // 分隔線要在主圖示之後建立，才會出現在主圖示左邊
 
         manager.start()
     }
@@ -44,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings.hideMenuIcon = false
             statusItem.isVisible = true
         }
+        if tidy.isCollapsed { tidy.expand() }   // 萬一主圖示被收到分隔線左邊，也找得回來
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             Task { @MainActor in self?.statusItem.button?.performClick(nil) }
         }
@@ -127,7 +130,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(onTop)
         menu.addItem(item(L("一律用浮層（不改桌布）", "Always use overlay (keep wallpaper as is)"),
                           #selector(toggleOverlay), on: settings.alwaysOverlay))
-        menu.addItem(item(L("隱藏選單列圖示…", "Hide menu bar icon…"), #selector(hideIcon)))
+        // 收納其他 App 的選單列圖示
+        let tidyMenu = NSMenu()
+        tidyMenu.addItem(item(L("啟用（取代 Hidden Bar）", "Enable (replaces Hidden Bar)"),
+                              #selector(toggleTidy), on: tidy.isEnabled))
+        if tidy.isEnabled {
+            tidyMenu.addItem(item(tidy.isCollapsed ? L("顯示收起的圖示", "Show hidden icons")
+                                                   : L("收起圖示", "Collapse icons"),
+                                  #selector(toggleTidyExpand), key: "h"))
+        }
+        let hint = NSMenuItem(title: L("按住 ⌘ 把要收起的圖示拖到「│」左邊",
+                                       "⌘-drag icons to the left of “│” to hide them"),
+                              action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        tidyMenu.addItem(hint)
+        menu.addItem(submenu(L("收納選單列圖示", "Tidy menu bar icons"), tidyMenu))
+        menu.addItem(item(L("隱藏 SameOldMac 圖示…", "Hide SameOldMac's icon…"), #selector(hideIcon)))
         menu.addItem(item(L("登入時自動啟動", "Launch at login"),
                           #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
 
@@ -255,6 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSPasteboard.general.setString(text, forType: .string)
         }
     }
+
+    @objc private func toggleTidy() { tidy.setEnabled(!tidy.isEnabled) }
+    @objc private func toggleTidyExpand() { tidy.toggle() }
 
     @objc private func toggleNotchOnTop() {
         settings.notchOnTop.toggle()

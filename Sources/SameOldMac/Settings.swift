@@ -85,6 +85,7 @@ final class Settings {
             "hideMenuIcon": false,
             "alwaysOverlay": false,
             "notchOnTop": true,
+            "tidyMenuBar": false,
         ])
     }
 
@@ -130,6 +131,12 @@ final class Settings {
     var notchOnTop: Bool {
         get { d.bool(forKey: "notchOnTop") }
         set { d.set(newValue, forKey: "notchOnTop") }
+    }
+
+    /// 收納選單列圖示（Hidden Bar 式的分隔線）
+    var tidyMenuBar: Bool {
+        get { d.bool(forKey: "tidyMenuBar") }
+        set { d.set(newValue, forKey: "tidyMenuBar") }
     }
 
     /// 隱藏選單列上的 SameOldMac 圖示（再從「應用程式」打開一次就會出現）

@@ -46,6 +46,7 @@ So I made SameOldMac to keep my new Mac looking like the old one, and I'm sharin
 - **Respects your wallpaper settings:** fill, fit, stretch, and center.
 - **One-click restore.** Pausing or quitting puts your original wallpaper back. Your original files are never modified.
 - **Hide the menu bar icon.** Nothing in the menu bar gives it away.
+- **Tidy menu bar icons.** A built-in Hidden Bar-style divider: ⌘-drag icons to the left of “│” and collapse them off-screen, so they don't spill into the Dynamic Island.
 - **Display measurements:** menu bar height, camera position, and black band height, so you can check the numbers.
 - Fine-tune the height and notch width. Built-in display only by default. Launch at login. English, Traditional Chinese and Japanese.
 
@@ -78,7 +79,8 @@ bash scripts/build-app.sh --install
 | Rear Apple logo | Turn glow off / Restore default |
 | Also apply to external displays | Off by default |
 | Restore original wallpaper on quit | On by default |
-| Hide menu bar icon… | Hides SameOldMac's own icon. Open SameOldMac again from Applications or Spotlight to bring it back. |
+| Tidy menu bar icons | Hidden Bar-style divider: ⌘-drag icons left of “│” to hide them; collapses again after 15 s |
+| Hide SameOldMac's icon… | Hides SameOldMac's own icon. Open SameOldMac again from Applications or Spotlight to bring it back. |
 | Launch at login | Move the app to Applications first |
 | Notch on top | Draws the notch above the menu bar and the island (on by default) |
 | Always use overlay | Never change the wallpaper; draw the notch on an overlay instead |
@@ -99,7 +101,7 @@ bash scripts/build-app.sh --install
 
 - **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. By default SameOldMac also draws the notch on the very top layer (menu: *Notch on top*), so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
 - **The Dynamic Island's glow.** On dark wallpapers, macOS draws a faint glowing outline around the island so it stays visible. The top-layer notch covers it; turn *Notch on top* off and it shows again. If you can still see the glow with it on, please [open an issue](../../issues).
-- **Things shown inside the island.** When the menu bar runs out of room, macOS tucks the extra icons into the island and shows a count; Live Activities appear there too. The top-layer notch hides them, but they're still there and still clickable. A menu bar organizer such as [Hidden Bar](https://github.com/dwarvesf/hidden), or fewer menu bar icons, keeps icons from being pushed into the island.
+- **Menu bar icons spilling into the island.** When the menu bar runs out of room, macOS tucks the extra icons into the Dynamic Island and shows a count (for example "2"). macOS draws this above every app window, so the notch may not be able to cover it. The fix is to keep icons from overflowing: turn on SameOldMac's **Tidy menu bar icons** (same idea as [Hidden Bar](https://github.com/dwarvesf/hidden)), or use Hidden Bar itself, or show fewer menu bar icons. Use one of the two, not both. Live Activities inside the island can't be hidden either.
 - **The top-layer notch is wider than the island.** A menu bar icon that ends up right next to the centre can be covered. Narrow it with *Notch width*, or use fewer menu bar icons.
 
 ## How it works

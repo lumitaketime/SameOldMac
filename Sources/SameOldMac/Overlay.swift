@@ -77,8 +77,8 @@ final class OverlayWindow: NSWindow {
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
         if topmost {
-            // 最上層：選單列、動態島之上（只蓋瀏海那一小塊；滑鼠點擊會穿透）
-            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
+            // 最上層：macOS 允許 App 使用的最高層級（只蓋瀏海那一小塊；滑鼠點擊會穿透）
+            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.maximumWindow)))
             collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         } else {
             // 桌布之上一層：比所有 App 視窗、桌面圖示都低
