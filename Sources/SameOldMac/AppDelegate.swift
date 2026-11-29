@@ -5,7 +5,6 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let manager = WallpaperManager()
-    private let tidy = MenuBarTidy()
     private let settings = Settings.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -16,7 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         statusItem.isVisible = !settings.hideMenuIcon
-        tidy.start()      // 分隔線要在主圖示之後建立，才會出現在主圖示左邊
 
         manager.start()
     }
@@ -46,7 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings.hideMenuIcon = false
             statusItem.isVisible = true
         }
-        if tidy.isCollapsed { tidy.expand() }   // 萬一主圖示被收到分隔線左邊，也找得回來
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             Task { @MainActor in self?.statusItem.button?.performClick(nil) }
         }
@@ -119,6 +116,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               #selector(logoDefault), on: settings.logoGlowOff == false))
         menu.addItem(submenu(L("背面 Apple 標誌", "Rear Apple logo"), logoMenu))
 
+        // macOS 27.3 的安全指示（動態島裡的藍色圖示＋數字）
+        let indMenu = NSMenu()
+        indMenu.addItem(item(L("隱藏指示（重新開機後生效）…", "Hide the indicator (after restart)…"),
+                             #selector(hideIndicator), on: settings.indicatorHidden == true))
+        indMenu.addItem(item(L("恢復顯示（重新開機後生效）", "Show it again (after restart)"),
+                             #selector(showIndicator), on: settings.indicatorHidden == false))
+        indMenu.addItem(.separator())
+        indMenu.addItem(item(L("檢查哪些 App 有這個權限…", "Review which apps have this permission…"),
+                             #selector(openPrivacySettings)))
+        menu.addItem(submenu(L("系統安全指示（動態島裡的數字）", "Security indicator (number in the island)"), indMenu))
+
         menu.addItem(.separator())
         menu.addItem(item(L("也套用到外接螢幕", "Also apply to external displays"),
                           #selector(toggleExternal), on: settings.includeExternal))
@@ -130,21 +138,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(onTop)
         menu.addItem(item(L("一律用浮層（不改桌布）", "Always use overlay (keep wallpaper as is)"),
                           #selector(toggleOverlay), on: settings.alwaysOverlay))
-        // 收納其他 App 的選單列圖示
-        let tidyMenu = NSMenu()
-        tidyMenu.addItem(item(L("啟用（取代 Hidden Bar）", "Enable (replaces Hidden Bar)"),
-                              #selector(toggleTidy), on: tidy.isEnabled))
-        if tidy.isEnabled {
-            tidyMenu.addItem(item(tidy.isCollapsed ? L("顯示收起的圖示", "Show hidden icons")
-                                                   : L("收起圖示", "Collapse icons"),
-                                  #selector(toggleTidyExpand), key: "h"))
-        }
-        let hint = NSMenuItem(title: L("按住 ⌘ 把要收起的圖示拖到「│」左邊",
-                                       "⌘-drag icons to the left of “│” to hide them"),
-                              action: nil, keyEquivalent: "")
-        hint.isEnabled = false
-        tidyMenu.addItem(hint)
-        menu.addItem(submenu(L("收納選單列圖示", "Tidy menu bar icons"), tidyMenu))
         menu.addItem(item(L("隱藏 SameOldMac 圖示…", "Hide SameOldMac's icon…"), #selector(hideIcon)))
         menu.addItem(item(L("登入時自動啟動", "Launch at login"),
                           #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
@@ -243,6 +236,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.isVisible = false
     }
 
+    @objc private func hideIndicator() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L("隱藏「系統與 App 保護覆寫」指示？", "Hide the System & App Protection Override indicator?")
+        alert.informativeText = L(
+            "這個藍色圖示是 macOS 用來提醒你：有 App 正在控制其他 App。隱藏後，這些 App 的權限仍然有效，只是不會再顯示提示。\n\n建議先檢查清單，只留下你信任的 App。設定在重新開機後生效，之後隨時可以恢復。",
+            "macOS shows this blue icon to tell you that an app is controlling other apps. Hiding it doesn't revoke any permission; you just won't see the reminder.\n\nReview the list first and keep only apps you trust. The change takes effect after a restart, and you can undo it any time.")
+        alert.addButton(withTitle: L("隱藏", "Hide"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        alert.addButton(withTitle: L("先檢查清單", "Review the list first"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: setIndicator(hidden: true)
+        case .alertThirdButtonReturn: openPrivacySettings()
+        default: break
+        }
+    }
+
+    @objc private func showIndicator() { setIndicator(hidden: false) }
+
+    @objc private func openPrivacySettings() { NSWorkspace.shared.open(TransparencyIndicator.settingsURL) }
+
+    private func setIndicator(hidden: Bool) {
+        switch TransparencyIndicator.setHidden(hidden) {
+        case .done:
+            settings.indicatorHidden = hidden
+            showAlert(L("已完成，重新開機後生效", "Done. Restart your Mac to apply it."),
+                      hidden ? L("重新開機後，動態島裡的藍色圖示和數字就不會再出現。",
+                                 "After a restart the blue icon and number won't appear in the island.")
+                             : L("重新開機後，指示會恢復顯示。", "After a restart the indicator will be back."))
+        case .cancelled:
+            break
+        case .failed(let message):
+            showAlert(L("無法變更系統安全指示", "Couldn't change the security indicator"), message)
+        }
+    }
+
     @objc private func logoOff() { setLogo(off: true) }
     @objc private func logoDefault() { setLogo(off: false) }
 
@@ -274,8 +303,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggleTidy() { tidy.setEnabled(!tidy.isEnabled) }
-    @objc private func toggleTidyExpand() { tidy.toggle() }
 
     @objc private func toggleNotchOnTop() {
         settings.notchOnTop.toggle()
