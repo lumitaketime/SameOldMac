@@ -36,6 +36,20 @@ struct QuickPanel: View {
             .disabled(!model.enabled)
             .opacity(model.enabled ? 1 : 0.45)
 
+            // 背面 Apple 標誌發光
+            HStack(spacing: 8) {
+                Image(systemName: model.logoGlowOff ? "lightbulb.slash" : "lightbulb")
+                    .frame(width: 18)
+                    .foregroundStyle(.secondary)
+                Text(L("關閉背面標誌燈", "Turn off the logo light", ja: "背面ロゴのライトをオフ"))
+                    .font(.system(size: 12.5))
+                Spacer()
+                Toggle("", isOn: $model.logoGlowOff)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+            }
+
             Divider()
 
             HStack {

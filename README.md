@@ -74,6 +74,7 @@ bash scripts/build-app.sh --install
 
 - **Hide Dynamic Island**: the one switch you need. It's on from the start.
 - **Style**: tap a thumbnail: *Classic notch*, *Notch + frosted*, or *Black menu bar*.
+- **Turn off the logo light**: switches the glowing Apple logo on the back off or on (asks for your admin password).
 - **⚙ Settings** opens the settings window. **Quit** puts your original wallpaper back.
 
 **Settings window**
