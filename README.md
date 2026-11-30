@@ -68,25 +68,24 @@ cd SameOldMac
 bash scripts/build-app.sh --install
 ```
 
-## Menu
+## Using it
 
-| Item | What it does |
+**Click the menu bar icon** for the quick panel:
+
+- **Hide Dynamic Island**: the one switch you need. It's on from the start.
+- **Style**: tap a thumbnail: *Classic notch*, *Notch + frosted*, or *Black menu bar*.
+- **⚙ Settings** opens the settings window. **Quit** puts your original wallpaper back.
+
+**Settings window**
+
+| Page | What's there |
 |---|---|
-| Disguise as old Mac | On/off (⌘E) |
-| Style | Classic notch (clear) / Classic notch (translucent) / Black menu bar |
-| Height adjustment | Raise or lower the notch and menu bar band. Add 2–4 pt if an edge of the island still shows. |
-| Notch width | Auto (old notch's physical width) or a fixed size |
-| Rear Apple logo | Turn glow off / Restore default |
-| Security indicator | Hide / show the macOS 27.3 System & App Protection Override indicator (after a restart), or review which apps have the permission |
-| Also apply to external displays | Off by default |
-| Restore original wallpaper on quit | On by default |
-| Hide SameOldMac's icon… | Hides SameOldMac's own icon. Open SameOldMac again from Applications or Spotlight to bring it back. |
-| Launch at login | Move the app to Applications first |
-| Notch on top | Draws the notch above the menu bar and the island (on by default) |
-| Always use overlay | Never change the wallpaper; draw the notch on an overlay instead |
-| Language · 語言 · 言語 | Automatic / 繁體中文 / English / 日本語 |
-| Display measurements… | Shows the measured values and lets you copy them |
-| About SameOldMac | Version, credits and license |
+| General | Hide Dynamic Island · Launch at login (turned on automatically the first time) · Also apply to external displays · Hide the menu bar icon · Language (Automatic / 繁體中文 / English / 日本語) |
+| Appearance | Style · Height (raise 2–4 pt if an edge of the island shows) · Notch width (automatic = the old notch's real width) |
+| Low-key | Turn off the glowing Apple logo · Hide the security indicator in the island · Review which apps have that permission |
+| Advanced & About | Compatibility mode (overlay only) · Display measurements (copyable) · Regenerate · Open wallpaper folder · Version, credits and license |
+
+If you hid the menu bar icon, open SameOldMac again from Applications or Spotlight to bring the panel back.
 
 ## What can still give it away
 
@@ -99,11 +98,11 @@ bash scripts/build-app.sh --install
 
 ## Known issues
 
-- **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. By default SameOldMac also draws the notch on the very top layer (menu: *Notch on top*), so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
+- **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. SameOldMac always draws the notch on the very top layer as well, so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
 - **The Dynamic Island's glow can't be covered.** On dark wallpapers macOS draws a faint bluish outline around the island so it stays visible. macOS draws it above every app window; even at the highest window level an app can use, SameOldMac's notch stays underneath, and there is no setting to turn it off. Live Activities shown inside the island can't be hidden either.
 - **A blue icon with a number inside the island.** This is the transparency indicator macOS 27.3 added for **System & App Protection Override**: it appears while an app with that permission (for example Logi Options+ or Hidden Bar) is controlling other apps, and clicking it lists those apps. It is drawn above all app windows, so the notch can't cover it. Two ways to deal with it:
   1. **Remove apps you don't need** from System Settings › Privacy & Security › System & App Protection Override (the apps may lose features that depend on it).
-  2. **Hide the indicator** from SameOldMac's menu: *Security indicator › Hide the indicator*. This uses the publicly documented flag `AX_TRANSPARENCY_INDICATOR` (`/Library/Preferences/FeatureFlags/Domain/TCC`), needs your admin password and a restart, and can be undone with *Show it again*. It doesn't revoke any permission; you just won't be reminded, so review the list first. It's an undocumented internal flag and a future macOS update may change or remove it.
+  2. **Hide the indicator** in *Settings › Low-key › Hide the security indicator in the island*. This uses the publicly documented flag `AX_TRANSPARENCY_INDICATOR` (`/Library/Preferences/FeatureFlags/Domain/TCC`), needs your admin password and a restart, and can be undone by turning the switch off. It doesn't revoke any permission; you just won't be reminded, so review the list first. It's an undocumented internal flag and a future macOS update may change or remove it.
 - **The top-layer notch is wider than the island.** A menu bar icon that ends up right next to the centre can be covered. Narrow it with *Notch width*, or use fewer menu bar icons.
 
 ## How it works

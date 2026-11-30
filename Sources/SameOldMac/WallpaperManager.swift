@@ -102,7 +102,7 @@ final class WallpaperManager {
     /// 仿瀏海樣式＋「瀏海蓋在最上層」：在選單列與動態島之上再畫一次瀏海，
     /// 避免 macOS 的選單列白色漸層把黑色瀏海變灰，也蓋住動態島在深色桌布上的光暈。
     private func updateTopNotch(_ screen: NSScreen) {
-        guard settings.mode.drawsNotch, settings.notchOnTop else {
+        guard settings.mode.drawsNotch else {
             overlay.hideTop(screen.displayID)
             return
         }

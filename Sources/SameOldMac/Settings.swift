@@ -56,12 +56,9 @@ enum HideMode: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .classicNotch:
-            return L("仿舊款瀏海（透明選單列）", "Classic notch – clear menu bar")
-        case .classicNotchFrosted:
-            return L("仿舊款瀏海＋半透明選單列", "Classic notch – translucent menu bar")
-        case .fullBar:
-            return L("全黑選單列", "Black menu bar")
+        case .classicNotch: return L("仿舊款瀏海", "Classic notch", ja: "旧型ノッチ")
+        case .classicNotchFrosted: return L("瀏海＋半透明", "Notch + frosted", ja: "ノッチ＋半透明")
+        case .fullBar: return L("全黑選單列", "Black menu bar")
         }
     }
 
@@ -81,10 +78,9 @@ final class Settings {
             "extraHeight": 0.0,
             "notchWidth": 0.0,          // 0 = 自動（依動態島保留區寬度）
             "includeExternal": false,   // 預設只處理內建螢幕
-            "restoreOnQuit": true,
             "hideMenuIcon": false,
             "alwaysOverlay": false,
-            "notchOnTop": true,
+            "firstRunDone": false,
         ])
     }
 
@@ -115,22 +111,19 @@ final class Settings {
         set { d.set(newValue, forKey: "includeExternal") }
     }
 
-    var restoreOnQuit: Bool {
-        get { d.bool(forKey: "restoreOnQuit") }
-        set { d.set(newValue, forKey: "restoreOnQuit") }
+
+    /// 第一次啟動的設定（自動開啟「登入時啟動」並打開面板）做過了沒
+    var firstRunDone: Bool {
+        get { d.bool(forKey: "firstRunDone") }
+        set { d.set(newValue, forKey: "firstRunDone") }
     }
 
-    /// 一律用浮層（不改桌布）。預設只有影片桌布才用浮層。
+    /// 相容模式：一律用浮層（不改桌布）。預設只有影片桌布才用浮層。
     var alwaysOverlay: Bool {
         get { d.bool(forKey: "alwaysOverlay") }
         set { d.set(newValue, forKey: "alwaysOverlay") }
     }
 
-    /// 瀏海另外畫在最上層（選單列與動態島之上）
-    var notchOnTop: Bool {
-        get { d.bool(forKey: "notchOnTop") }
-        set { d.set(newValue, forKey: "notchOnTop") }
-    }
 
     /// 系統安全指示：上次由本 App 設定的狀態（nil = 沒設定過）
     var indicatorHidden: Bool? {
