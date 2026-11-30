@@ -163,9 +163,9 @@ final class WallpaperManager {
         let displayID = screen.displayID
         let expectedPath = current.standardizedFileURL.path
 
-        renderQueue.async {
+        renderQueue.async { [weak self] in
             let result = Result { try Renderer.renderFile(source: source, outputBase: outputBase, spec: spec) }
-            Task { @MainActor [weak self] in
+            Task { @MainActor in
                 self?.finish(result, base: base, info: info, displayID: displayID, expectedPath: expectedPath)
             }
         }

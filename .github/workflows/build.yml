@@ -24,6 +24,13 @@ jobs:
           fi
           echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
+      - name: Check — no SwiftUI macros (Macs with only Command Line Tools can't build them)
+        run: |
+          if grep -rnE '@State\b|@Observable\b|@Bindable\b|@Entry\b|#Preview' Sources/; then
+            echo "::error::SwiftUI macros need full Xcode. Use ObservableObject + @Published instead."
+            exit 1
+          fi
+
       - name: Build app
         run: ./scripts/build-app.sh
 

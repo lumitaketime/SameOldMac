@@ -138,6 +138,21 @@ final class AppModel: ObservableObject {
         if login != launchAtLogin { revert { self.launchAtLogin = login } }
     }
 
+    /// 進階頁的量測資料（不用 SwiftUI 的 State macro：只裝 Command Line Tools 的 Mac 沒有 macro 外掛，會編譯失敗）
+    @Published private(set) var report = ""
+    @Published private(set) var reportCopied = false
+
+    func updateReport() {
+        report = diagnostics
+        reportCopied = false
+    }
+
+    func copyReport() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        reportCopied = true
+    }
+
     var diagnostics: String {
         NSScreen.screens.map { $0.diagnostics }.joined(separator: "\n\n")
             + "\n\n" + manager.wallpaperReport

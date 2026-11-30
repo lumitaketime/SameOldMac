@@ -142,8 +142,6 @@ private struct LowKeyPane: View {
 
 private struct AdvancedPane: View {
     @ObservedObject var model: AppModel
-    @State private var report = ""
-    @State private var copied = false
 
     var body: some View {
         Form {
@@ -158,16 +156,14 @@ private struct AdvancedPane: View {
             }
             Section(L("螢幕量測資料", "Display measurements", ja: "ディスプレイの計測値")) {
                 ScrollView {
-                    Text(report).font(.system(size: 10.5, design: .monospaced))
+                    Text(model.report).font(.system(size: 10.5, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
                 .frame(height: 96)
                 HStack {
-                    Button(copied ? L("已拷貝", "Copied", ja: "コピーしました") : L("拷貝", "Copy", ja: "コピー")) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(report, forType: .string)
-                        copied = true
+                    Button(model.reportCopied ? L("已拷貝", "Copied", ja: "コピーしました") : L("拷貝", "Copy", ja: "コピー")) {
+                        model.copyReport()
                     }
                     Button(L("重新產生桌布", "Regenerate", ja: "壁紙を再生成")) { model.regenerate() }
                     Button(L("打開桌布資料夾", "Open wallpaper folder", ja: "壁紙フォルダを開く")) { model.openGeneratedFolder() }
@@ -200,6 +196,6 @@ private struct AdvancedPane: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { report = model.diagnostics; copied = false }
+        .onAppear { model.updateReport() }
     }
 }
