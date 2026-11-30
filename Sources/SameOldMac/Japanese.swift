@@ -79,4 +79,9 @@ let japanese: [String: String] = [
     "Wallpaper: ": "壁紙：",
     "Method: ": "方式：",
     "Always use overlay (keep wallpaper as is)": "常にオーバーレイを使う（壁紙を変更しない）",
+    "Lock screen notch: ": "ロック画面のノッチ：",
+    "not supported on this macOS": "この macOS では非対応",
+    "off": "オフ",
+    "showing": "表示中",
+    "standby (appears when locked)": "待機中（ロック時に表示）",
 ]

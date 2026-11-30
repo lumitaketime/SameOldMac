@@ -146,6 +146,19 @@ private struct AdvancedPane: View {
     var body: some View {
         Form {
             Section {
+                Toggle(L("鎖定畫面也顯示瀏海", "Show the notch on the lock screen too",
+                         ja: "ロック画面にもノッチを表示"), isOn: $model.lockScreen)
+                    .disabled(!model.lockScreenSupported)
+            } footer: {
+                Text(model.lockScreenSupported
+                     ? L("影片桌布、照片隨機播放、相容模式時，鎖定畫面也能蓋住動態島。使用 macOS 未公開的方法，若畫面異常請關閉。",
+                         "Covers the Dynamic Island on the lock screen even with video wallpapers, shuffled photos or Compatibility mode. Uses an undocumented macOS method; turn it off if anything looks wrong.",
+                         ja: "ビデオ壁紙・写真のシャッフル・互換モードでも、ロック画面の Dynamic Island を隠します。macOS の非公開の方法を使うため、表示がおかしいときはオフにしてください。")
+                     : L("這個版本的 macOS 不支援。", "Not supported on this version of macOS.",
+                         ja: "この macOS では使えません。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle(L("相容模式（不改桌布，改用浮層）", "Compatibility mode (overlay, wallpaper untouched)",
                          ja: "互換モード（壁紙を変えずにオーバーレイ）"), isOn: $model.compatibilityMode)
             } footer: {

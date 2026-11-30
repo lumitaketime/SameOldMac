@@ -51,6 +51,15 @@ final class WallpaperManager {
             Task { @MainActor in self?.refreshSoon() }
         })
 
+        // 鎖定／解鎖時立刻更新鎖定畫面上的瀏海
+        for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+            observers.append(DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(name), object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.refresh() }
+            })
+        }
+
         // macOS 沒有「桌布已變更」的公開通知，所以每 2 秒輕量檢查一次（只比對路徑，不讀圖）
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -95,21 +104,28 @@ final class WallpaperManager {
             updateTopNotch(screen)
         }
         if !settings.includeExternal {
-            for s in NSScreen.screens where !s.isBuiltIn { overlay.hideTop(s.displayID) }
+            for s in NSScreen.screens where !s.isBuiltIn { overlay.hideTop(s.displayID); overlay.hideLock(s.displayID) }
         }
     }
 
     /// 仿瀏海樣式＋「瀏海蓋在最上層」：在選單列與動態島之上再畫一次瀏海，
     /// 避免 macOS 的選單列白色漸層把黑色瀏海變灰，也蓋住動態島在深色桌布上的光暈。
     private func updateTopNotch(_ screen: NSScreen) {
-        guard settings.mode.drawsNotch else {
-            overlay.hideTop(screen.displayID)
-            return
-        }
         let dummy = OriginalInfo(path: "", options: [:])
         var spec = RenderSpec.make(for: screen, original: dummy, settings: settings)
         spec.notch.height += 2      // 多蓋一點，連光暈一起
         spec.notch.width += 4
+
+        // 鎖定畫面：桌布合成和一般浮層都到不了（影片桌布、照片隨機播放、相容模式時會露出動態島），
+        // 所以另外放一個在鎖定畫面之上的瀏海。仿瀏海樣式一直顯示；全黑選單列只在鎖定時顯示瀏海。
+        let wantsLock = settings.lockScreen && screen.isBuiltIn && SkyLight.shared.available
+            && (settings.mode.drawsNotch || SkyLight.screenIsLocked)
+        if wantsLock { overlay.showLock(on: screen, spec: spec) } else { overlay.hideLock(screen.displayID) }
+
+        guard settings.mode.drawsNotch else {
+            overlay.hideTop(screen.displayID)
+            return
+        }
         overlay.showTop(on: screen, spec: spec)
     }
 
@@ -235,7 +251,13 @@ final class WallpaperManager {
             default: method = L("未套用", "Not applied")
             }
             return "\(s.localizedName)\n" + L("桌布：", "Wallpaper: ") + path + "\n" + L("遮蔽方式：", "Method: ") + method
-        }.joined(separator: "\n\n")
+        }.joined(separator: "\n\n") + "\n\n" + L("鎖定畫面瀏海：", "Lock screen notch: ") + lockStatus
+    }
+
+    private var lockStatus: String {
+        if !SkyLight.shared.available { return L("此版本 macOS 不支援", "not supported on this macOS") }
+        if !settings.lockScreen { return L("關閉", "off") }
+        return overlay.lockActive ? L("顯示中", "showing") : L("待命（鎖定時出現）", "standby (appears when locked)")
     }
 
     // MARK: - 狀態

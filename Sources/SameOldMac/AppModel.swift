@@ -112,6 +112,13 @@ final class AppModel: ObservableObject {
         didSet { settings.alwaysOverlay = compatibilityMode; manager.forceRefresh() }
     }
 
+    /// 鎖定畫面也蓋住動態島
+    @Published var lockScreen: Bool {
+        didSet { settings.lockScreen = lockScreen; manager.forceRefresh(); refreshStatusSoon() }
+    }
+
+    var lockScreenSupported: Bool { SkyLight.shared.available }
+
     init(manager: WallpaperManager) {
         self.manager = manager
         let s = Settings.shared
@@ -127,6 +134,7 @@ final class AppModel: ObservableObject {
         logoGlowOff = s.logoGlowOff ?? false
         indicatorHidden = s.indicatorHidden ?? false
         compatibilityMode = s.alwaysOverlay
+        lockScreen = s.lockScreen
     }
 
     // MARK: - 動作

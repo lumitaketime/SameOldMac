@@ -84,7 +84,7 @@ bash scripts/build-app.sh --install
 | General | Hide Dynamic Island · Launch at login (turned on automatically the first time) · Also apply to external displays · Hide the menu bar icon · Language (Automatic / 繁體中文 / English / 日本語) |
 | Appearance | Style · Height (raise 2–4 pt if an edge of the island shows) · Notch width (automatic = the old notch's real width) |
 | Low-key | Turn off the glowing Apple logo · Hide the security indicator in the island · Review which apps have that permission |
-| Advanced & About | Compatibility mode (overlay only) · Display measurements (copyable) · Regenerate · Open wallpaper folder · Version, credits and license |
+| Advanced & About | Lock screen notch · Compatibility mode (overlay only) · Display measurements (copyable) · Regenerate · Open wallpaper folder · Version, credits and license |
 
 If you hid the menu bar icon, open SameOldMac again from Applications or Spotlight to bring the panel back.
 
@@ -99,7 +99,7 @@ If you hid the menu bar icon, open SameOldMac again from Applications or Spotlig
 
 ## Known issues
 
-- **The lock screen with video wallpapers.** The lock screen is drawn by macOS itself, and no app can draw on it. With still or dynamic (HEIC) wallpapers the notch is part of the wallpaper image, so it shows on the lock screen too. With video (aerial) wallpapers, shuffled photos, or Compatibility mode, SameOldMac can only use the desktop overlay, so the lock screen shows the Dynamic Island. To hide it on the lock screen as well, use a still or dynamic wallpaper and keep Compatibility mode off.
+- **The lock screen.** Regular app windows can't appear on the lock screen, so SameOldMac uses an undocumented macOS method to place the notch above it (Settings › Advanced › "Show the notch on the lock screen too", on by default). It works with video wallpapers, shuffled photos and Compatibility mode too. The first login screen after a restart can't be covered, because SameOldMac isn't running yet. If a future macOS removes this method, the option turns itself off; then use a still or dynamic (.heic) wallpaper, which has the notch built into the image.
 - **The menu bar's white gradient.** On light wallpapers, recent macOS adds a white gradient under the menu bar for legibility. It sits on top of the wallpaper, so black that's composited into the wallpaper turns gray. SameOldMac always draws the notch on the very top layer as well, so the notch stays pure black. The black and translucent menu bar styles can still look grayish on light wallpapers; there is no fix for that yet.
 - **The Dynamic Island's glow can't be covered.** On dark wallpapers macOS draws a faint bluish outline around the island so it stays visible. macOS draws it above every app window; even at the highest window level an app can use, SameOldMac's notch stays underneath, and there is no setting to turn it off. Live Activities shown inside the island can't be hidden either.
 - **A blue icon with a number inside the island.** This is the transparency indicator macOS 27.3 added for **System & App Protection Override**: it appears while an app with that permission (for example Logi Options+ or Hidden Bar) is controlling other apps, and clicking it lists those apps. It is drawn above all app windows, so the notch can't cover it. Two ways to deal with it:
@@ -140,3 +140,4 @@ Made by [lumitaketime](https://github.com/lumitaketime) in Taiwan 🇹🇼
 
 - **Source code:** [MIT License](LICENSE)
 - **App icon, images and documentation:** [CC BY 4.0](LICENSE-CC-BY.md). Credit: *SameOldMac by lumitaketime*
+- The lock screen notch technique is based on [Lakr233/SkyLightWindow](https://github.com/Lakr233/SkyLightWindow) (MIT)

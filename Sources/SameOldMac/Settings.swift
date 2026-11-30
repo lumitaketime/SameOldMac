@@ -80,6 +80,7 @@ final class Settings {
             "includeExternal": false,   // 預設只處理內建螢幕
             "hideMenuIcon": false,
             "alwaysOverlay": false,
+            "lockScreen": true,         // 鎖定畫面也蓋住動態島
             "firstRunDone": false,
         ])
     }
@@ -119,6 +120,11 @@ final class Settings {
     }
 
     /// 相容模式：一律用浮層（不改桌布）。預設只有影片桌布才用浮層。
+    var lockScreen: Bool {
+        get { d.bool(forKey: "lockScreen") }
+        set { d.set(newValue, forKey: "lockScreen") }
+    }
+
     var alwaysOverlay: Bool {
         get { d.bool(forKey: "alwaysOverlay") }
         set { d.set(newValue, forKey: "alwaysOverlay") }

@@ -8,6 +8,8 @@ final class OverlayController {
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
     /// 最上層的瀏海：蓋過 macOS 選單列的白色漸層、動態島的光暈與它顯示的內容
     private var topWindows: [CGDirectDisplayID: OverlayWindow] = [:]
+    /// 鎖定畫面上的瀏海（放在比鎖定畫面還高的空間裡，見 LockScreen.swift）
+    private var lockWindows: [CGDirectDisplayID: OverlayWindow] = [:]
 
     func showTop(on screen: NSScreen, spec: RenderSpec) {
         let id = screen.displayID
@@ -25,6 +27,33 @@ final class OverlayController {
         window.overlayView.update(spec: notchOnly)
         if !window.isVisible { window.orderFrontRegardless() }
     }
+
+    /// 鎖定畫面也看得到的瀏海：只畫瀏海形狀，不畫選單列背景
+    func showLock(on screen: NSScreen, spec: RenderSpec) {
+        let id = screen.displayID
+        var notchOnly = spec
+        notchOnly.mode = .classicNotch
+        let height = spec.notch.height + 2
+        let frame = NSRect(x: screen.frame.minX, y: screen.frame.maxY - height,
+                           width: screen.frame.width, height: height)
+        let window = lockWindows[id] ?? {
+            let w = OverlayWindow(frame: frame, topmost: true)
+            w.canBecomeVisibleWithoutLogin = true
+            lockWindows[id] = w
+            return w
+        }()
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        window.overlayView.update(spec: notchOnly)
+        if !window.isVisible { window.orderFrontRegardless() }
+        SkyLight.shared.adopt(window)
+    }
+
+    func hideLock(_ id: CGDirectDisplayID) {
+        lockWindows[id]?.orderOut(nil)
+        lockWindows[id] = nil
+    }
+
+    var lockActive: Bool { !lockWindows.isEmpty }
 
     func hideTop(_ id: CGDirectDisplayID) {
         topWindows[id]?.orderOut(nil)
@@ -56,12 +85,14 @@ final class OverlayController {
     func hideAll() {
         for id in Array(windows.keys) { hide(id) }
         for id in Array(topWindows.keys) { hideTop(id) }
+        for id in Array(lockWindows.keys) { hideLock(id) }
     }
 
     /// 已經拔掉的螢幕
     func prune(keeping ids: Set<CGDirectDisplayID>) {
         for id in Array(windows.keys) where !ids.contains(id) { hide(id) }
         for id in Array(topWindows.keys) where !ids.contains(id) { hideTop(id) }
+        for id in Array(lockWindows.keys) where !ids.contains(id) { hideLock(id) }
     }
 }
 
