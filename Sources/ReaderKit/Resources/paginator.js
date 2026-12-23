@@ -92,7 +92,29 @@
       sc.scrollLeft = before;
     }
     S.nodes = null;
+    trimTrailing();
     return S.count;
+  }
+
+  // 章尾的空白（段落下緣的間距）可能多撐出一頁：沒有內容的頁不算
+  function trimTrailing() {
+    if (S.count < 2 || !document.body) return;
+    var last = -1;
+    var els = document.body.querySelectorAll('img, svg, video, canvas, hr, table, object, iframe, math');
+    for (var k = 0; k < els.length; k++) {
+      var r = els[k].getBoundingClientRect();
+      if (!measurable(r)) continue;
+      var corner = S.axis === 'x-rtl' ? { left: r.left, right: r.left + 1, top: r.top }
+                                      : { left: r.right - 1, right: r.right, top: r.bottom - 1 };
+      last = Math.max(last, pageOfRect(corner));
+    }
+    var ns = nodes();
+    for (var j = ns.length - 1; j >= 0; j--) {
+      if (!/\S/.test(ns[j].n.data)) continue;
+      var p = nodeLastPage(ns[j].n);
+      if (p !== null) { last = Math.max(last, p); break; }
+    }
+    if (last >= 0 && last + 1 < S.count) S.count = last + 1;
   }
 
   function rtlScrolled() {
@@ -277,6 +299,7 @@
       return info();
     },
     info: info,
+    styled: function () { return !!document.getElementById('inkback-style') && !!document.documentElement.style.columnWidth; },
     clearSelection: function () {
       var sel = window.getSelection();
       if (sel) sel.removeAllRanges();

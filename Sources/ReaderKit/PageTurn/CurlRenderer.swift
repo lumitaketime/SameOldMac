@@ -37,7 +37,7 @@ final class CurlRenderer {
 
     private struct SheetUniforms {
         var size: SIMD2<Float>, axis: SIMD2<Float>, n: SIMD2<Float>, origin: SIMD2<Float>, stage: SIMD2<Float>
-        var r: Float, active: Float, dir: Float, spread: Float, show: Float, minShade: Float
+        var r: Float, active: Float, dir: Float, spread: Float, show: Float, minShade: Float, edge: Float
         var paper: SIMD4<Float>
     }
 
@@ -45,6 +45,7 @@ final class CurlRenderer {
         var rect: SIMD4<Float>
         var stage: SIMD2<Float>, axis: SIMD2<Float>, n: SIMD2<Float>, origin: SIMD2<Float>
         var shadow: Float, r: Float, shadowWidth: Float, dir: Float
+        var size: SIMD2<Float>, edge: Float
     }
 
     let device: MTLDevice
@@ -144,6 +145,9 @@ final class CurlRenderer {
         let n = SIMD2<Float>(Float(s.shape.n.x), Float(s.shape.n.y))
         let r = Float(s.shape.r)
 
+        let size = SIMD2<Float>(Float(s.pageSize.width), Float(s.pageSize.height))
+        let edge = s.shape.active ? 0.6 * Float(s.settings.shadowOpacity) : 0   // 紙邊陰影
+
         // 下面的頁；影子落在紙正要離開的那一邊
         e.setRenderPipelineState(quadPipeline)
         func quad(_ rect: CGRect, _ texture: MTLTexture, shadow: Bool) {
@@ -151,7 +155,7 @@ final class CurlRenderer {
                 rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
                 stage: stage, axis: axis, n: n, origin: origin,
                 shadow: shadow && s.shape.active ? Float(s.settings.shadowOpacity) : 0,
-                r: r, shadowWidth: max(1.5 * r, 12), dir: Float(s.dir))
+                r: r, shadowWidth: max(1.5 * r, 12), dir: Float(s.dir), size: size, edge: edge)
             e.setVertexBytes(&u, length: MemoryLayout<QuadUniforms>.stride, index: 1)
             e.setFragmentBytes(&u, length: MemoryLayout<QuadUniforms>.stride, index: 1)
             e.setFragmentTexture(texture, index: 0)
@@ -162,9 +166,10 @@ final class CurlRenderer {
 
         // 捲起的紙
         var u = SheetUniforms(
-            size: SIMD2(Float(s.pageSize.width), Float(s.pageSize.height)), axis: axis, n: n, origin: origin, stage: stage,
+            size: size, axis: axis, n: n, origin: origin, stage: stage,
             r: r, active: s.shape.active ? 1 : 0, dir: Float(s.dir), spread: s.spread ? 1 : 0,
-            show: Float(s.settings.backsideShowThrough), minShade: Float(s.settings.minShade), paper: s.paper)
+            show: Float(s.settings.backsideShowThrough), minShade: Float(s.settings.minShade), edge: edge,
+            paper: s.paper)
         e.setRenderPipelineState(sheetPipeline)
         e.setVertexBuffer(mesh, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<SheetUniforms>.stride, index: 1)

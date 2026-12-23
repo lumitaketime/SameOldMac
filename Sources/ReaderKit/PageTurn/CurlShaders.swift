@@ -17,6 +17,7 @@ enum CurlShaders {
         float spread;
         float show;       // 單頁模式背面透字的程度
         float minShade;
+        float edge;       // 紙邊陰影的不透明度
         float4 paper;
     };
 
@@ -30,12 +31,14 @@ enum CurlShaders {
         float r;
         float shadowWidth;
         float dir;
+        float2 size;
+        float edge;
     };
 
     struct SheetVertex {
         float4 position [[position]];
-        float2 uv;
-        float d;          // 離捲軸的距離
+        float2 uv [[centroid_perspective]];   // 在三角形裡面取樣，捲起的邊緣才不會有雜點
+        float d [[centroid_perspective]];     // 離捲軸的距離
     };
 
     struct QuadVertex {
@@ -48,6 +51,14 @@ enum CurlShaders {
 
     static float4 toClip(float2 s, float2 stage, float depth) {
         return float4(s.x / stage.x * 2.0 - 1.0, 1.0 - s.y / stage.y * 2.0, depth, 1.0);
+    }
+
+    // 翻過去平躺的紙，自由邊在底下留的淡影。q 是頁面座標，s 是離捲軸的距離
+    static float edgeShade(float2 q, float s, float2 n, float2 size, float r, float edge) {
+        if (edge <= 0.0 || s > 0.0) { return 1.0; }
+        float2 p = q + n * (M_PI_F * r - 2.0 * s);
+        float e = length(max(max(-p, p - size), 0.0));
+        return 1.0 - edge * (1.0 - smoothstep(0.0, max(r, 4.0), e));
     }
 
     vertex SheetVertex sheetVertex(uint id [[vertex_id]],
@@ -91,6 +102,10 @@ enum CurlShaders {
         float3 c;
         if (phi <= M_PI_2_F) {
             c = front.sample(pageSampler, in.uv).rgb;                                   // 正面
+            if (u.active > 0.5) {
+                float2 q = float2(u.dir > 0.0 ? in.uv.x : 1.0 - in.uv.x, in.uv.y) * u.size;
+                shade *= edgeShade(q, in.d, u.n, u.size, u.r, u.edge);
+            }
         } else if (u.spread > 0.5) {
             c = back.sample(pageSampler, float2(1.0 - in.uv.x, in.uv.y)).rgb;           // 背面：下一個跨頁
         } else {
@@ -118,6 +133,10 @@ enum CurlShaders {
             if (s > u.r) {
                 c *= 1.0 - u.shadow * (1.0 - smoothstep(u.r, u.r + u.shadowWidth, s));
             }
+        }
+        if (u.edge > 0.0) {
+            float2 q = float2((in.stagePoint.x - u.origin.x) * u.dir, in.stagePoint.y - u.origin.y);
+            c *= edgeShade(q, dot(q - u.axis, u.n), u.n, u.size, u.r, u.edge);
         }
         return float4(c, 1.0);
     }

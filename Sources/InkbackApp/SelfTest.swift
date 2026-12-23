@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 import InkbackCore
@@ -56,6 +57,8 @@ final class SelfTest {
             await runCase(book: vertical, index: 9, c: Case(name: "night", size: CGSize(width: 1280, height: 860),
                                                              layout: .auto, theme: .night, turnStyle: .curl))
         }
+
+        await runInterface(books: books)
 
         log("")
         if failures.isEmpty {
@@ -214,7 +217,137 @@ final class SelfTest {
         log("")
     }
 
+    // MARK: - 介面（書架、閱讀視窗、目錄、外觀、翻頁動畫）
+
+    private func runInterface(books: [BookRecord]) async {
+        log("## 介面")
+        let library = LibraryStore.shared
+        let system = SystemAppearance.shared
+        guard let book = books.first(where: { !$0.vertical }) ?? books.first else { return }
+
+        let shelf = host(LibraryView().environment(library).environment(system), size: CGSize(width: 1000, height: 640), title: "書庫")
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        await capture(shelf, "ui-1-library")
+        shelf.close()
+
+        // 真的從書庫開一個閱讀視窗
+        if WindowOpener.action != nil {
+            let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+            WindowOpener.openBook(book.id)
+            var opened: NSWindow?
+            _ = await waitUntil(10) {
+                opened = NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width > 300 }
+                return opened != nil
+            }
+            if let w = opened {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                await capture(w, "ui-2-real-window")
+                w.close()
+            } else {
+                fail("從書庫打開書，沒有出現閱讀視窗")
+            }
+        } else {
+            log("- 注意：沒有拿到開視窗的動作，略過實際開窗")
+        }
+
+        var a = ReaderAppearance()
+        a.layout = .spread
+        a.theme = .sepia
+        a.autoNight = false
+        a.turnStyle = .curl
+        var slow = PageTurnSettings()
+        slow.autoTurnDuration = 2.4   // 放慢，才拍得到翻到一半
+        let session = ReaderSession(bookID: book.id, epubURL: library.paths.epub(book.id),
+                                    cacheURL: library.paths.cache(book.id), position: nil,
+                                    appearance: a, turnSettings: slow)
+        let w = host(ReaderScreen(session: session).environment(library).environment(system),
+                     size: CGSize(width: 1000, height: 640), title: book.title)
+        session.setAppearance(a)
+        await session.open()
+        let view = session.readerView
+        guard await waitShown(view, after: 0, timeout: 25) else { fail("介面測試：沒有顯示第一頁"); return }
+        for _ in 0 ..< 2 {
+            let serial = view.stateSerial
+            session.turn(.next)
+            _ = await waitShown(view, after: serial, timeout: 12)
+        }
+        session.showChrome(autoHide: false)
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        await capture(w, "ui-3-reader")
+
+        for (dir, name) in [(TurnDirection.next, "next"), (.previous, "previous")] {
+            let serial = view.stateSerial
+            session.turn(dir)
+            for i in 1 ... 3 {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                await capture(w, "ui-4-turn-\(name)-\(i)")
+            }
+            if !(await waitShown(view, after: serial, timeout: 12)) { fail("介面測試：仿真翻頁沒有翻完（\(name)）") }
+        }
+
+        session.setTOCVisible(true)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        await capture(w, "ui-5-toc")
+        session.setTOCVisible(false)
+
+        let panel = host(AppearancePanel(session: session).environment(library).environment(system),
+                         size: CGSize(width: 340, height: 620), title: "Aa")
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await capture(panel, "ui-6-appearance")
+        panel.close()
+        w.close()
+        log("")
+    }
+
+    private func host<V: SwiftUI.View>(_ view: V, size: CGSize, title: String) -> NSWindow {
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 12, y: 40), size: size),
+                              styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = title
+        window.contentView = NSHostingView(rootView: view)
+        window.setContentSize(size)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    /// 用系統的截圖工具拍整個視窗（網頁、Metal、半透明都拍得到）
+    private func capture(_ window: NSWindow, _ name: String) async {
+        let url = output.appendingPathComponent("shots/\(name).png")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
+        guard (try? p.run()) != nil else { log("- 注意：不能執行截圖工具"); return }
+        _ = await waitUntil(6) { !p.isRunning }
+        if p.isRunning { p.terminate() }
+        if FileManager.default.fileExists(atPath: url.path) {
+            log("  - 截圖：shots/\(name).png")
+        } else {
+            log("  - 注意：\(name) 拍不到（可能沒有螢幕錄製權限）")
+        }
+    }
+
     // MARK: - 工具
+
+    /// 和左上角紙色不同的像素比例
+    private func inkRatio(_ image: CGImage) -> Double {
+        let w = 200, h = 200
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return 1 }
+        var different = 0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let d = (0 ..< 3).map { abs(Int(px[i + $0]) - Int(px[$0])) }.max() ?? 0
+            if d > 24 { different += 1 }
+        }
+        return Double(different) / Double(w * h)
+    }
 
     private func waitShown(_ view: ReaderView, after serial: Int, timeout: Double) async -> Bool {
         await waitUntil(timeout) { view.stateSerial > serial && view.isIdle }
@@ -235,6 +368,8 @@ final class SelfTest {
             fail("\(name)：無法拍照")
             return
         }
+        if !(await view.isStyled()) { fail("\(name)：書頁沒有套用閱讀器的樣式") }
+        if inkRatio(image) < 0.0005 { fail("\(name)：整頁空白") }
         save(image, name)
     }
 

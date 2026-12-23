@@ -144,6 +144,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
     func apply(css: String, target: PageTarget) async -> PageInfo? {
         layoutSubtreeIfNeeded()
         let size = webView.frame.size
+        let token = loadToken
         if appliedCSS == css, appliedSize == size, info != nil {
             return await go(target)
         }
@@ -153,6 +154,8 @@ final class BookPageView: NSView, WKNavigationDelegate {
         return window.inkback.apply(css, target);
         """
         guard let s = await call(body, ["css": css, "target": target.jsValue]), let i = decode(s) else { return nil }
+        // 等的時候已經換載別章：這是舊章的結果，不能記成新章已經排好
+        guard token == loadToken else { return nil }
         appliedCSS = css
         appliedSize = size
         info = i
@@ -161,10 +164,16 @@ final class BookPageView: NSView, WKNavigationDelegate {
     }
 
     func go(_ target: PageTarget) async -> PageInfo? {
+        let token = loadToken
         guard let s = await call("return window.inkback ? window.inkback.go(target) : null;", ["target": target.jsValue]),
-              let i = decode(s) else { return nil }
+              let i = decode(s), token == loadToken else { return nil }
         info = i
         return i
+    }
+
+    /// 有沒有套用閱讀器的樣式並分頁（自動測試用）
+    func isStyled() async -> Bool {
+        await call("return (window.inkback && window.inkback.styled()) ? '1' : null;") != nil
     }
 
     /// 樣式或大小變了，下一次 apply 一定重新分頁

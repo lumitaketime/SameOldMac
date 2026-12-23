@@ -90,6 +90,8 @@ extension ReaderView {
     public func curlPreview(forward: Bool, progress p: Double, cornerDrag: Bool) async -> CGImage? {
         let dir: TurnDirection = forward ? .next : .previous
         guard phase == .idle, let renderer = curlOverlay?.renderer else { return nil }
+        _ = await current.task?.value
+        _ = await slot(for: dir).task?.value
         _ = await captureTextures(current)?.value
         _ = await captureTextures(slot(for: dir))?.value
         guard phase == .idle, curlReady(dir) else { return nil }

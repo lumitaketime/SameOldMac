@@ -558,6 +558,14 @@ public final class ReaderView: NSView {
     /// 目前這頁的排版資訊（自動測試用）
     public var currentPageInfo: PageInfo? { current.pages.first?.info }
 
+    /// 目前的書頁都套用了閱讀器的樣式（自動測試用）
+    public func isStyled() async -> Bool {
+        for p in current.pages where !p.isBlank {
+            if !(await p.isStyled()) { return false }
+        }
+        return true
+    }
+
     /// 等所有書頁畫好（自動測試拍照前用）
     public func waitForPaint() async {
         for p in current.pages { await p.waitForPaint() }
