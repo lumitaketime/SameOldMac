@@ -3,7 +3,7 @@
 # 雲端的 Claude 用 gh release download 取回，再傳給使用者。
 set -euo pipefail
 
-TAG="inkback-dev-build"
+TAG="${TAG:-inkback-dev-build}"
 DMG="build/Inkback.dmg"
 APP="${DERIVED:-build/DerivedData}/Build/Products/Release/Inkback.app"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Contents/Info.plist")
