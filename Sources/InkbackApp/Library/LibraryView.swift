@@ -344,7 +344,7 @@ extension Color {
                   opacity: 1)
     }
 
-    init(rgb c: RGBColor) {
+    init(rgb c: ReaderRGB) {
         self.init(.sRGB, red: c.r, green: c.g, blue: c.b, opacity: 1)
     }
 }

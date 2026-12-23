@@ -83,7 +83,7 @@ public enum ReaderFont: String, Codable, CaseIterable, Sendable, Identifiable {
     }
 }
 
-public struct RGBColor: Codable, Equatable, Sendable {
+public struct ReaderRGB: Codable, Equatable, Sendable {
     public var r: Double, g: Double, b: Double
 
     public init(hex: UInt32) {
@@ -111,40 +111,40 @@ public enum ReaderTheme: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    public var paper: RGBColor {
+    public var paper: ReaderRGB {
         switch self {
-        case .white: return RGBColor(hex: 0xFFFFFF)
-        case .sepia: return RGBColor(hex: 0xF8F1E3)
-        case .gray: return RGBColor(hex: 0x4A4A4D)
-        case .night: return RGBColor(hex: 0x121212)
+        case .white: return ReaderRGB(hex: 0xFFFFFF)
+        case .sepia: return ReaderRGB(hex: 0xF8F1E3)
+        case .gray: return ReaderRGB(hex: 0x4A4A4D)
+        case .night: return ReaderRGB(hex: 0x121212)
         }
     }
 
-    public var ink: RGBColor {
+    public var ink: ReaderRGB {
         switch self {
-        case .white: return RGBColor(hex: 0x1D1D1F)
-        case .sepia: return RGBColor(hex: 0x5B4636)
-        case .gray: return RGBColor(hex: 0xE5E5EA)
-        case .night: return RGBColor(hex: 0xB4B4B4)
+        case .white: return ReaderRGB(hex: 0x1D1D1F)
+        case .sepia: return ReaderRGB(hex: 0x5B4636)
+        case .gray: return ReaderRGB(hex: 0xE5E5EA)
+        case .night: return ReaderRGB(hex: 0xB4B4B4)
         }
     }
 
     /// 頁碼這類次要文字
-    public var secondary: RGBColor {
+    public var secondary: ReaderRGB {
         switch self {
-        case .white: return RGBColor(hex: 0x8E8E93)
-        case .sepia: return RGBColor(hex: 0xA08D77)
-        case .gray: return RGBColor(hex: 0xA1A1A6)
-        case .night: return RGBColor(hex: 0x6E6E73)
+        case .white: return ReaderRGB(hex: 0x8E8E93)
+        case .sepia: return ReaderRGB(hex: 0xA08D77)
+        case .gray: return ReaderRGB(hex: 0xA1A1A6)
+        case .night: return ReaderRGB(hex: 0x6E6E73)
         }
     }
 
-    public var link: RGBColor {
+    public var link: ReaderRGB {
         switch self {
-        case .white: return RGBColor(hex: 0x0A60C8)
-        case .sepia: return RGBColor(hex: 0x8A4B12)
-        case .gray: return RGBColor(hex: 0x9CC3FF)
-        case .night: return RGBColor(hex: 0x6F9FDB)
+        case .white: return ReaderRGB(hex: 0x0A60C8)
+        case .sepia: return ReaderRGB(hex: 0x8A4B12)
+        case .gray: return ReaderRGB(hex: 0x9CC3FF)
+        case .night: return ReaderRGB(hex: 0x6F9FDB)
         }
     }
 

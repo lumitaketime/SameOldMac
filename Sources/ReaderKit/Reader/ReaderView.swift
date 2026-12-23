@@ -686,7 +686,7 @@ final class PassThroughView: NSView {
 }
 
 extension NSColor {
-    convenience init(srgb c: RGBColor) {
+    convenience init(srgb c: ReaderRGB) {
         self.init(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: 1)
     }
 }
