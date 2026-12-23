@@ -45,7 +45,7 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
 public final class ReaderView: NSView {
     public weak var delegate: ReaderViewDelegate?
     public private(set) var book: EPUBBook?
-    public private(set) var appearance = ReaderAppearance()
+    public private(set) var readerAppearance = ReaderAppearance()
     public private(set) var theme: ReaderTheme = .white
     public var turnSettings = PageTurnSettings()
     /// 鍵盤翻頁（目錄打開時關掉，讓方向鍵給目錄用）
@@ -166,11 +166,11 @@ public final class ReaderView: NSView {
 
     public func setAppearance(_ a: ReaderAppearance, theme t: ReaderTheme) {
         let newCSS = ReaderCSS.make(a, theme: t)
-        guard a != appearance || t != theme || newCSS != css else { return }
+        guard a != readerAppearance || t != theme || newCSS != css else { return }
         var sameExceptTurn = a
-        sameExceptTurn.turnStyle = appearance.turnStyle
-        let onlyStyleOfTurn = sameExceptTurn == appearance && t == theme && newCSS == css
-        appearance = a
+        sameExceptTurn.turnStyle = readerAppearance.turnStyle
+        let onlyStyleOfTurn = sameExceptTurn == readerAppearance && t == theme && newCSS == css
+        readerAppearance = a
         theme = t
         css = newCSS
         applyColors()
@@ -234,7 +234,7 @@ public final class ReaderView: NSView {
 
     private func scheduleRelayout(force: Bool) {
         guard book != nil, bounds.width > 80, bounds.height > 80 else { return }
-        let g = ReaderGeometry.make(size: bounds.size, appearance: appearance, vertical: isVertical)
+        let g = ReaderGeometry.make(size: bounds.size, appearance: readerAppearance, vertical: isVertical)
         if !force, g == geometry { return }
         if g != geometry {
             geometry = g

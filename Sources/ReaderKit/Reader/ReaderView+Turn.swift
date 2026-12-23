@@ -15,7 +15,7 @@ enum TurnPhase {
 extension ReaderView {
     /// 設定的翻頁方式，加上系統「減少動態效果」與顯示卡的限制
     var effectiveStyle: PageTurnStyle {
-        let style = appearance.turnStyle
+        let style = readerAppearance.turnStyle
         if style == .none { return .none }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .fade }
         if style == .curl, curlOverlay == nil { return .slide }
