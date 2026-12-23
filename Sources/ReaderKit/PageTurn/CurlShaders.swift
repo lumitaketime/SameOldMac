@@ -111,7 +111,10 @@ enum CurlShaders {
         } else {
             c = mix(u.paper.rgb, front.sample(pageSampler, in.uv).rgb, u.show);         // 背面：透字
         }
-        return float4(c * shade, 1.0);
+        // 深色的紙變暗看不出來，捲起的地方改用一道微光
+        float dark = 1.0 - smoothstep(0.05, 0.35, dot(u.paper.rgb, float3(0.299, 0.587, 0.114)));
+        float glow = (u.active > 0.5 && in.d > 0.0) ? 0.13 * dark * sin(phi) : 0.0;
+        return float4(c * shade + glow, 1.0);
     }
 
     vertex QuadVertex quadVertex(uint id [[vertex_id]], constant QuadUniforms &u [[buffer(1)]]) {
@@ -130,7 +133,8 @@ enum CurlShaders {
         if (u.shadow > 0.0) {
             float2 q = float2((in.stagePoint.x - u.origin.x) * u.dir, in.stagePoint.y - u.origin.y);
             float s = dot(q - u.axis, u.n);
-            if (s > u.r) {
+            // 少算 1.5 點：折邊剛好壓在一個像素中間時，底下露出來的部分也要有影子
+            if (s > u.r - 1.5) {
                 c *= 1.0 - u.shadow * (1.0 - smoothstep(u.r, u.r + u.shadowWidth, s));
             }
         }

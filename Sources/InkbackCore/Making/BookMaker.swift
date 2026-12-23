@@ -146,7 +146,8 @@ public final class BookMaker: @unchecked Sendable {
     @discardableResult
     public func export(info: MakeProject.Info) throws -> BookStructure {
         guard let range = info.pages else { throw MakeError.noPages }
-        let pages = range.compactMap { project.loadPage($0) }
+        let patches = project.loadPatches()
+        let pages = range.compactMap { project.loadPage($0) }.map { MakeProject.apply(patches, to: $0) }
         let structure = StructureBuilder(title: info.options.title).build(pages)
         guard structure.characterCount > 0 || structure.chapters.contains(where: { !$0.blocks.isEmpty }) else { throw MakeError.noText }
         let fm = FileManager.default

@@ -99,7 +99,7 @@ public enum SampleScan {
         if picture {
             // 上方放一張灰階漸層圖
             let r = CGRect(x: 250, y: CGFloat(height) - 480, width: 480, height: 340)
-            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0.15, 1, 0.75, 1], locations: [0, 1], count: 2) {
+            if let g = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0.15, 1, 0.75, 1], locations: [0, 1], count: 2) {
                 ctx.saveGState()
                 ctx.clip(to: r)
                 ctx.drawLinearGradient(g, start: r.origin, end: CGPoint(x: r.maxX, y: r.maxY), options: [])

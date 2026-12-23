@@ -27,6 +27,45 @@ final class TextCleanerTests: XCTestCase {
     }
 }
 
+final class PatchTests: XCTestCase {
+    private func line(_ t: String) -> ScanLine {
+        ScanLine(page: 3, block: 1, line: 2, orientation: .horizontal, bbox: [0, 0, 1, 0.1], engine: "test", candidates: [.init(text: t, confidence: 1)])
+    }
+
+    func testHumanPatchKeepsOnlyTheDifference() throws {
+        let p = try XCTUnwrap(Patch.human(line("他己經離開了"), text: "他已經離開了"))
+        XCTAssertEqual([p.before, p.after], ["己", "已"])
+        XCTAssertEqual([p.charStart, p.charEnd], [1, 2])
+        XCTAssertEqual(Patch.apply([p], to: "他己經離開了"), "他已經離開了")
+        XCTAssertNil(Patch.human(line("一樣"), text: "一樣"))
+        // 原文對不上就不套用
+        XCTAssertEqual(Patch.apply([p], to: "完全不同的字"), "完全不同的字")
+    }
+
+    func testInsertDeleteAndSeveral() throws {
+        for (a, b) in [("子曰學而", "子曰：學而"), ("子曰曰學而", "子曰學而"), ("子曰", ""), ("甲乙丙", "甲乙丙丁")] {
+            let p = try XCTUnwrap(Patch.human(line(a), text: b))
+            XCTAssertEqual(Patch.apply([p], to: a), b)
+        }
+        func auto(_ s: Int, _ e: Int, _ before: String, _ after: String) -> Patch {
+            Patch(id: "\(s)", page: 3, block: 1, line: 2, charStart: s, charEnd: e, before: before, after: after, source: .model, status: .auto)
+        }
+        XCTAssertEqual(Patch.apply([auto(0, 1, "甲", "子"), auto(2, 3, "丙", "寅")], to: "甲乙丙丁"), "子乙寅丁")
+        XCTAssertEqual(Patch.apply([auto(1, 3, "乙丙", "XY"), auto(2, 4, "丙丁", "ZW")], to: "甲乙丙丁"), "甲乙ZW")
+    }
+
+    func testSaveAndUndo() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("inkback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = MakeProject(root: root), l = line("他己經離開了")
+        try project.setHumanText("他已經離開了", for: l)
+        let page = ScanPage(page: 3, width: 10, height: 10, kind: .text, orientation: .horizontal, charSize: 1, lines: [l], pictures: [], seconds: 0)
+        XCTAssertEqual(MakeProject.apply(project.loadPatches(), to: page).lines[0].text, "他已經離開了")
+        try project.setHumanText("他己經離開了", for: l)
+        XCTAssertTrue(project.loadPatches().isEmpty)
+    }
+}
+
 final class StructureTests: XCTestCase {
     /// 一頁橫排：每行（文字、左邊幾個字、第幾列、字的大小倍數）
     private func page(_ n: Int, vertical: Bool = false, _ rows: [(String, Double, Double, Double)]) -> ScanPage {
