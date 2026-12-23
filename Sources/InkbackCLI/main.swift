@@ -34,6 +34,7 @@ func makeBook(_ pdf: URL) {
                                     pageCount: pages.pageCount, options: options)
         let start = Date()
         let maker = BookMaker(project: project, source: pages, recognizer: VisionRecognizer())
+        if let px = option("--char-pixels").flatMap(Double.init) { maker.targetCharPixels = px }     // 測試放大倍率用
         try maker.recognize(info: &info) { done, total in
             FileHandle.standardError.write(Data("\r辨識中：\(done)／\(total) 頁".utf8))
         }

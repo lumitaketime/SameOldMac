@@ -42,6 +42,12 @@ if limit 60 "${CLI}" sample-scan "${OCR}" >build/ocr.log 2>&1; then
       echo "::warning title=製書測試 ${kind} 沒通過::$(tail -c 600 "${OCR}/${kind}.log" | tr '\r\n' '  ')"
     fi
   done
+  # 橫排放大倍率的實驗（SPEC 第 10 節）
+  for px in 32 64; do
+    if limit 200 "${CLI}" make "${OCR}/horizontal.pdf" --out "${OCR}/h${px}" --title "論語讀本" --char-pixels ${px} >"${OCR}/h${px}.log" 2>&1; then
+      echo "::notice title=放大到 ${px} 像素::$("${CLI}" eval "${OCR}/h${px}/output/book.txt" --truth "${OCR}/horizontal.truth.txt")"
+    fi
+  done
 else
   echo "::warning title=製書測試::產生不了範例掃描檔：$(tail -n 3 build/ocr.log | tr '\n' ' ')"
 fi

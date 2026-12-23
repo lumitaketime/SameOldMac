@@ -2,7 +2,7 @@ import Foundation
 
 /// 對辨識結果的一處修改（SPEC 第 8 節）。原始辨識結果永遠不改，輸出時才套用。
 public struct Patch: Codable, Equatable, Identifiable, Sendable {
-    public enum Source: String, Codable, Sendable { case candidate, model, vlm, human }
+    public enum Source: String, Codable, Sendable { case candidate, model, vlm, human, rule }
     public enum Status: String, Codable, Sendable { case auto, pending, rejected, human }
 
     public var id: String
@@ -74,7 +74,14 @@ extension MakeProject {
     /// 使用者改好的一行；改回原樣就移除修改
     public func setHumanText(_ text: String, for line: ScanLine) throws {
         var all = loadPatches().filter { !($0.source == .human && $0.page == line.page && $0.block == line.block && $0.line == line.line) }
-        if let p = Patch.human(line, text: text) { all.append(p) }
+        if let p = Patch.human(line, text: text) {
+            all.append(p)
+        } else {
+            // 改回和辨識結果一樣：這一行的自動修改都退回
+            for i in all.indices where all[i].page == line.page && all[i].block == line.block && all[i].line == line.line {
+                all[i].status = .rejected
+            }
+        }
         try savePatches(all)
     }
 

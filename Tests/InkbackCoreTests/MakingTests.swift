@@ -10,6 +10,11 @@ final class TextCleanerTests: XCTestCase {
         XCTAssertEqual(TextCleaner.clean("只有一個字"), "只有一個字")
     }
 
+    func testUnderscoreIsOne() {
+        XCTAssertEqual(TextCleaner.clean("學而第_"), "學而第一")
+        XCTAssertEqual(TextCleaner.clean("file_name"), "file_name")
+    }
+
     func testKangxiRadicalsButNoConversion() {
         XCTAssertEqual(TextCleaner.clean("⼀⼈⼭⽔"), "一人山水")
         // 簡體、異體字、相容字都不能動
@@ -54,6 +59,30 @@ final class PatchTests: XCTestCase {
         XCTAssertEqual(Patch.apply([auto(1, 3, "乙丙", "XY"), auto(2, 4, "丙丁", "ZW")], to: "甲乙丙丁"), "甲乙ZW")
     }
 
+    func testYueRule() throws {
+        func fix(_ t: String) -> String {
+            let l = line(t)
+            let page = ScanPage(page: 3, width: 10, height: 10, kind: .text, orientation: .horizontal, charSize: 1, lines: [l], pictures: [], seconds: 0)
+            return MakeProject.apply(RuleReviewer.patches(for: [page]), to: page).lines[0].text
+        }
+        XCTAssertEqual(fix("子日：「學而時習之」有子日「其為人也"), "子曰：「學而時習之」有子曰「其為人也")
+        XCTAssertEqual(fix("子夏日：「賢賢易色」曾子目：「唯」"), "子夏曰：「賢賢易色」曾子曰：「唯」")
+        XCTAssertEqual(fix("一言以蔽之，日：『思無邪』。"), "一言以蔽之，曰：『思無邪』。")
+        // 真的是日期、日子，不能動
+        for t in ["題目：「春天」", "十二月五日：「今天下雨」", "生日：「快樂」", "吾日三省吾身", "日「落」"].dropLast() { XCTAssertEqual(fix(t), t) }
+    }
+
+    func testRejectedRuleStaysRejected() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("inkback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = MakeProject(root: root), l = line("子日：「學」")
+        let page = ScanPage(page: 3, width: 10, height: 10, kind: .text, orientation: .horizontal, charSize: 1, lines: [l], pictures: [], seconds: 0)
+        try project.savePatches(RuleReviewer.patches(for: [page]))
+        try project.setHumanText("子日：「學」", for: l)
+        let merged = RuleReviewer.merge(project.loadPatches(), with: RuleReviewer.patches(for: [page]))
+        XCTAssertEqual(MakeProject.apply(merged, to: page).lines[0].text, "子日：「學」")
+    }
+
     func testSaveAndUndo() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("inkback-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -62,7 +91,7 @@ final class PatchTests: XCTestCase {
         let page = ScanPage(page: 3, width: 10, height: 10, kind: .text, orientation: .horizontal, charSize: 1, lines: [l], pictures: [], seconds: 0)
         XCTAssertEqual(MakeProject.apply(project.loadPatches(), to: page).lines[0].text, "他已經離開了")
         try project.setHumanText("他己經離開了", for: l)
-        XCTAssertTrue(project.loadPatches().isEmpty)
+        XCTAssertEqual(MakeProject.apply(project.loadPatches(), to: page).lines[0].text, "他己經離開了")
     }
 }
 

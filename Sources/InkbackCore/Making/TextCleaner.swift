@@ -52,6 +52,8 @@ public enum TextCleaner {
         // 連續的點是刪節號，連續的橫線是破折號
         t = replace(t, #"[.．·・⋯…]{3,}|…+|⋯+"#, with: "……")
         t = replace(t, #"(?<=[\p{Han}，。」』）])[-—–ー─━]{2,}(?=[\p{Han}「『（])"#, with: "——")
+        // 書裡不會有底線：是「一」認錯了
+        t = replace(t, #"(?<=\p{Han})_|_(?=\p{Han})"#, with: "一")
         return t.trimmingCharacters(in: .whitespaces)
     }
 

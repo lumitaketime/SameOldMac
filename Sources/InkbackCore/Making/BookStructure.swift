@@ -101,12 +101,12 @@ public struct StructureBuilder {
                 if let level = headingLevel(r, indent: indent, short: short, rows: rows, index: i, contents: isContents) {
                     close()
                     // 標題排成兩行：接在一起
-                    if case .heading(let l, let t, let p)? = blocks.last, p == r.page, l == level, i > 0,
+                    if case .heading(let l, let t, let p)? = blocks.last, p == r.page, l == level || isNumberedHeading(t), i > 0,
                        abs(rows[i - 1].size - r.size) < 0.15, r.across - rows[i - 1].across < 2.2 * r.size,
                        !isNumberedHeading(r.text), t.count + r.count < 40 {
                         blocks[blocks.count - 1] = .heading(level: l, text: TextCleaner.join(t, isNumberedHeading(t) ? "　" + r.text : r.text), page: p)
                     } else {
-                        blocks.append(.heading(level: level, text: r.text, page: r.page))
+                        blocks.append(.heading(level: level, text: spacedHeading(r.text), page: r.page))
                     }
                     continue
                 }
@@ -182,7 +182,10 @@ public struct StructureBuilder {
                 let edge = cy < 0.12 || cy > 0.9 || (p.orientation == .vertical && (cx < 0.1 || cx > 0.9) && l.bbox[3] < 0.5)
                 guard edge else { continue }
                 if TextCleaner.isPageNumber(t) { out.insert(key(l)); continue }
-                guard t.count <= 30 else { continue }
+                if isLoneSmallHead(l, text: t, page: p) { out.insert(key(l)); continue }
+                // 書眉的字不會比內文大：大的是章標題，每章開頭都在同一個位置
+                let size = l.orientation == .vertical ? l.bbox[2] * Double(p.width) : l.bbox[3] * Double(p.height)
+                guard t.count <= 30, size < 1.15 * p.charSize else { continue }
                 let base = normalized(t)
                 guard !base.isEmpty else { continue }
                 seen[base, default: []].insert(p.page)
@@ -199,6 +202,15 @@ public struct StructureBuilder {
             if hits.count >= need || hits.contains(where: { $0 != page && abs($0 - page) == 2 }) { out.insert(k) }
         }
         return out
+    }
+
+    /// 只出現一次的書眉（例如很短的章）：在最上緣、字比內文小、和內文隔得開
+    private func isLoneSmallHead(_ l: ScanLine, text: String, page: ScanPage) -> Bool {
+        guard l.orientation == .horizontal, text.count <= 20, l.bbox[1] < 0.08, page.charSize > 0 else { return false }
+        let unit = page.charSize / Double(page.height)
+        guard l.bbox[3] < 0.86 * unit else { return false }
+        let bottom = l.bbox[1] + l.bbox[3]
+        return page.lines.allSatisfy { $0 == l || $0.bbox[1] > bottom + 1.2 * unit || $0.bbox[1] + $0.bbox[3] <= bottom + 0.2 * unit }
     }
 
     /// 去掉數字和標點，只比文字
@@ -222,6 +234,14 @@ public struct StructureBuilder {
 
     private func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
         re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// 「第二章為政」→「第二章　為政」：辨識時中間的空白常會不見
+    private func spacedHeading(_ s: String) -> String {
+        guard let m = Self.numbered.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let r = Range(m.range, in: s) else { return s }
+        let rest = s[r.upperBound...].drop { $0 == " " || $0 == "　" }
+        guard let first = rest.first, TextCleaner.isCJK(first) else { return s }
+        return s[r] + "　" + rest
     }
 
     private func isNumberedHeading(_ s: String) -> Bool { matches(Self.numbered, s) }
@@ -320,7 +340,7 @@ public enum EditDistance {
         func strip(_ s: String) -> [Character] {
             s.filter { c in !c.isWhitespace && (punctuation || c.isLetter || c.isNumber) }.map { $0 }
         }
-        let t = strip(truth), r = strip(result)
+        let t = strip(truth), r = strip(TextCleaner.replace(result, #"［圖：第 \d+ 頁］"#, with: ""))
         return t.isEmpty ? (r.isEmpty ? 0 : 1) : Double(distance(t, r)) / Double(t.count)
     }
 }

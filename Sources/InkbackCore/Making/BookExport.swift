@@ -25,7 +25,7 @@ public struct BookExporter {
     public func text() -> String {
         var out = options.title + "\n"
         if !options.author.isEmpty { out += options.author + "\n" }
-        for c in structure.chapters {
+        for c in structure.chapters where !isOnlyCover(c) {
             out += "\n\n"
             if case .heading? = c.blocks.first {} else if structure.chapters.count > 1 { out += c.title + "\n\n" }
             for b in c.blocks {
@@ -42,7 +42,7 @@ public struct BookExporter {
     public func markdown() -> String {
         var out = "# \(options.title)\n"
         if !options.author.isEmpty { out += "\n\(options.author)\n" }
-        for c in structure.chapters {
+        for c in structure.chapters where !isOnlyCover(c) {
             if case .heading? = c.blocks.first {} else if structure.chapters.count > 1 { out += "\n## \(c.title)\n" }
             for b in c.blocks {
                 switch b {
@@ -53,6 +53,11 @@ public struct BookExporter {
             }
         }
         return out
+    }
+
+    /// 只有封面圖的「書前」
+    private func isOnlyCover(_ c: BookStructure.Chapter) -> Bool {
+        c.blocks.allSatisfy { if case .picture(firstPage, _) = $0 { return true } else { return false } }
     }
 
     private func escape(_ s: String) -> String {

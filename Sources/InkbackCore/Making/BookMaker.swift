@@ -85,6 +85,8 @@ public final class BookMaker: @unchecked Sendable {
     public let project: MakeProject
     let source: PageSource
     let recognizer: TextRecognizer
+    /// 橫排頁放大到一個字大約幾個像素高再辨識
+    public var targetCharPixels = 46.0
     private let lock = NSLock()
     private var stopped = false
 
@@ -146,8 +148,10 @@ public final class BookMaker: @unchecked Sendable {
     @discardableResult
     public func export(info: MakeProject.Info) throws -> BookStructure {
         guard let range = info.pages else { throw MakeError.noPages }
-        let patches = project.loadPatches()
-        let pages = range.compactMap { project.loadPage($0) }.map { MakeProject.apply(patches, to: $0) }
+        let raw = range.compactMap { project.loadPage($0) }
+        let patches = RuleReviewer.merge(project.loadPatches(), with: RuleReviewer.patches(for: raw))
+        if !patches.isEmpty { try project.savePatches(patches) }
+        let pages = raw.map { MakeProject.apply(patches, to: $0) }
         let structure = StructureBuilder(title: info.options.title).build(pages)
         guard structure.characterCount > 0 || structure.chapters.contains(where: { !$0.blocks.isEmpty }) else { throw MakeError.noText }
         let fm = FileManager.default
@@ -232,7 +236,7 @@ public final class BookMaker: @unchecked Sendable {
         for p in layout.pictures {
             image = image.whitened(p)
         }
-        let scale = min(3, max(1, 46 / layout.charSize))
+        let scale = min(4, max(1, targetCharPixels / layout.charSize))
         let big = image.scaled(by: scale)
         let found = try recognizer.recognize(big, charSize: layout.charSize * scale).map { l -> RecognizedLine in
             RecognizedLine(rect: PixelRect(x: Int(Double(l.rect.x) / scale), y: Int(Double(l.rect.y) / scale),
