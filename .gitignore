@@ -1,0 +1,15 @@
+# XcodeGen 產生的專案與編譯輸出（不進 git）
+*.xcodeproj/
+build/
+DerivedData/
+.build/
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# 書與測試素材：有著作權，只放在自己的 Mac
+workspace/
+truth/
+*.pdf
+*.epub

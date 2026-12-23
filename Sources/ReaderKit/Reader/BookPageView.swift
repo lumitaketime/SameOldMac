@@ -1,0 +1,281 @@
+import AppKit
+import WebKit
+
+/// 頁面要捲到哪裡
+public enum PageTarget: Equatable, Sendable {
+    case page(Int)
+    case last
+    case offset(Int)
+    case fraction(Double)
+    case fragment(String)
+
+    var jsValue: [String: Any] {
+        switch self {
+        case .page(let p): return ["type": "page", "value": p]
+        case .last: return ["type": "last"]
+        case .offset(let o): return ["type": "offset", "value": o]
+        case .fraction(let f): return ["type": "fraction", "value": f]
+        case .fragment(let id): return ["type": "fragment", "value": id]
+        }
+    }
+}
+
+/// 分頁程式回報的狀態
+public struct PageInfo: Decodable, Equatable, Sendable {
+    public let count: Int
+    public let page: Int
+    public let vertical: Bool
+    public let axis: String
+    /// 這一頁第一個字是全章第幾個字
+    public let offset: Int
+    public let totalChars: Int
+}
+
+@MainActor
+protocol BookPageViewDelegate: AnyObject {
+    func pageView(_ view: BookPageView, didTapAt point: CGPoint)
+    func pageView(_ view: BookPageView, didActivateLink url: URL)
+    func pageViewContentProcessDidTerminate(_ view: BookPageView)
+}
+
+/// 書頁用的 WKWebView：不自己捲動，右鍵選單拿掉網頁專用的項目
+final class PageWebView: WKWebView {
+    override func scrollWheel(with event: NSEvent) {
+        // 不讓書頁自己捲動；翻頁由 ReaderView 處理
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        let unwanted: Set<String> = [
+            "WKMenuItemIdentifierReload", "WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward",
+            "WKMenuItemIdentifierOpenLinkInNewWindow", "WKMenuItemIdentifierDownloadLinkedFile",
+            "WKMenuItemIdentifierOpenImageInNewWindow", "WKMenuItemIdentifierDownloadImage",
+            "WKMenuItemIdentifierOpenFrameInNewWindow", "WKMenuItemIdentifierInspectElement",
+            "WKMenuItemIdentifierOpenMediaInNewWindow", "WKMenuItemIdentifierDownloadMedia",
+        ]
+        for item in menu.items where unwanted.contains(item.identifier?.rawValue ?? "") {
+            menu.removeItem(item)
+        }
+        // 開頭或結尾多出來的分隔線
+        while let first = menu.items.first, first.isSeparatorItem { menu.removeItem(first) }
+        while let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
+        super.willOpenMenu(menu, with: event)
+    }
+}
+
+/// 一頁：紙色底，中間是排好版的 WKWebView（四周的留白就是邊界）
+@MainActor
+final class BookPageView: NSView, WKNavigationDelegate {
+    let webView: PageWebView
+    weak var delegate: BookPageViewDelegate?
+
+    private(set) var chapterURL: URL?
+    private(set) var spine: Int?
+    private(set) var info: PageInfo?
+    private(set) var isBlank = false
+
+    private let world: WKContentWorld
+    private var navigationWaiter: CheckedContinuation<Bool, Never>?
+    private var loadToken = 0
+    private var currentNavigation: WKNavigation?
+    private var appliedCSS: String?
+    private var appliedSize: CGSize = .zero
+
+    var textRect: CGRect = .zero {
+        didSet { if textRect != oldValue { needsLayout = true } }
+    }
+
+    var paperColor: NSColor = .white {
+        didSet {
+            layer?.backgroundColor = paperColor.cgColor
+            webView.underPageBackgroundColor = paperColor
+        }
+    }
+
+    init(configuration: WKWebViewConfiguration, world: WKContentWorld) {
+        webView = PageWebView(frame: .zero, configuration: configuration)
+        self.world = world
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = paperColor.cgColor
+        webView.navigationDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsMagnification = false
+        webView.allowsLinkPreview = false
+        webView.underPageBackgroundColor = paperColor
+        webView.alphaValue = 0
+        addSubview(webView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        webView.frame = textRect.integral
+    }
+
+    func setBlank(_ blank: Bool) {
+        isBlank = blank
+        webView.isHidden = blank
+    }
+
+    /// 載入一章；已經載入同一章就直接回傳
+    func load(spine: Int, url: URL, readAccess: URL) async -> Bool {
+        if chapterURL == url, info != nil, !isBlank { return true }
+        loadToken += 1
+        let token = loadToken
+        navigationWaiter?.resume(returning: false)
+        navigationWaiter = nil
+        chapterURL = url
+        self.spine = spine
+        info = nil
+        appliedCSS = nil
+        webView.alphaValue = 0
+        let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            navigationWaiter = c
+            currentNavigation = webView.loadFileURL(url, allowingReadAccessTo: readAccess)
+        }
+        return ok && token == loadToken
+    }
+
+    /// 套用樣式並分頁，再捲到 target。樣式與大小都沒變時只捲動。
+    func apply(css: String, target: PageTarget) async -> PageInfo? {
+        layoutSubtreeIfNeeded()
+        let size = webView.frame.size
+        if appliedCSS == css, appliedSize == size, info != nil {
+            return await go(target)
+        }
+        let body = """
+        if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
+        if (!window.inkback) { return null; }
+        return window.inkback.apply(css, target);
+        """
+        guard let s = await call(body, ["css": css, "target": target.jsValue]), let i = decode(s) else { return nil }
+        appliedCSS = css
+        appliedSize = size
+        info = i
+        webView.alphaValue = 1
+        return i
+    }
+
+    func go(_ target: PageTarget) async -> PageInfo? {
+        guard let s = await call("return window.inkback ? window.inkback.go(target) : null;", ["target": target.jsValue]),
+              let i = decode(s) else { return nil }
+        info = i
+        return i
+    }
+
+    /// 樣式或大小變了，下一次 apply 一定重新分頁
+    func invalidateLayout() {
+        appliedCSS = nil
+    }
+
+    func clearSelection() async {
+        _ = await call("return window.inkback ? window.inkback.clearSelection() : null;")
+    }
+
+    /// 等畫面真的畫好（兩個 animation frame）
+    func waitForPaint() async {
+        _ = await call("await Promise.race([new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise(r => setTimeout(r, 400))]); return '{}';")
+    }
+
+    /// 這一頁的圖（紙色底＋排好的字），實際像素大小
+    func snapshot() async -> CGImage? {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        var webImage: CGImage?
+        if !isBlank, info != nil {
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = true
+            let image: NSImage? = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
+                webView.takeSnapshot(with: config) { image, _ in c.resume(returning: image) }
+            }
+            webImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        let w = Int((size.width * scale).rounded()), h = Int((size.height * scale).rounded())
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setFillColor(paperColor.usingColorSpace(.sRGB)?.cgColor ?? paperColor.cgColor)
+        ctx.fill(CGRect(origin: .zero, size: size))
+        if let img = webImage {
+            let r = webView.frame
+            // CGContext 的原點在左下；這個 view 是上下翻轉的
+            ctx.draw(img, in: CGRect(x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height))
+        }
+        return ctx.makeImage()
+    }
+
+    // MARK: - JavaScript
+
+    private func call(_ body: String, _ args: [String: Any] = [:]) async -> String? {
+        await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
+            webView.callAsyncJavaScript(body, arguments: args, in: nil, in: world) { result in
+                switch result {
+                case .success(let v):
+                    c.resume(returning: v as? String)
+                case .failure(let e):
+                    NSLog("Inkback：分頁程式錯誤 %@", String(describing: e))
+                    c.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private func decode(_ s: String) -> PageInfo? {
+        try? JSONDecoder().decode(PageInfo.self, from: Data(s.utf8))
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    private func finishNavigation(_ ok: Bool) {
+        navigationWaiter?.resume(returning: ok)
+        navigationWaiter = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === currentNavigation else { return }
+        finishNavigation(true)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        // 換了別章而被取消的舊載入，不算這次失敗
+        guard navigation === currentNavigation else { return }
+        NSLog("Inkback：載入失敗 %@", String(describing: error))
+        finishNavigation(false)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // 換了別章而被取消的舊載入，不算這次失敗
+        guard navigation === currentNavigation else { return }
+        NSLog("Inkback：載入失敗 %@", String(describing: error))
+        finishNavigation(false)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+            delegate?.pageView(self, didActivateLink: url)
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        info = nil
+        chapterURL = nil
+        appliedCSS = nil
+        finishNavigation(false)
+        delegate?.pageViewContentProcessDidTerminate(self)
+    }
+
+    /// 分頁程式回報的點擊（網頁座標，原點在書頁文字區左上）
+    func handleTap(x: Double, y: Double) {
+        let p = CGPoint(x: webView.frame.minX + x, y: webView.frame.minY + y)
+        delegate?.pageView(self, didTapAt: p)
+    }
+}

@@ -1,0 +1,350 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import InkbackCore
+import ReaderKit
+
+/// 書架（主視窗）
+struct LibraryView: View {
+    @Environment(LibraryStore.self) private var library
+    @State private var filter: ShelfFilter = .all
+    @State private var query = ""
+    @State private var selection: String?
+    @State private var importerShown = false
+    @State private var dropTargeted = false
+    @State private var removing: BookRecord?
+    @State private var turnSettingsShown = false
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: Binding<ShelfFilter?>(get: { filter }, set: { if let v = $0 { filter = v } })) {
+                Section("書庫") {
+                    ForEach(ShelfFilter.allCases) { f in
+                        Label(f.title, systemImage: f.symbol)
+                            .badge(library.count(f))
+                            .tag(f)
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
+            .safeAreaInset(edge: .bottom) {
+                Button("翻頁手感…") { turnSettingsShown = true }
+                    .buttonStyle(.link)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
+        } detail: {
+            shelf
+                .navigationTitle(filter.title)
+                .toolbar { toolbar }
+                .searchable(text: $query, placement: .toolbar, prompt: "搜尋書名或作者")
+        }
+        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes, allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                Task { await library.importBooks(urls) }
+            }
+        }
+        .alert("無法加入", isPresented: Binding(get: { library.alertMessage != nil },
+                                                 set: { if !$0 { library.alertMessage = nil } })) {
+            Button("好") { library.alertMessage = nil }
+        } message: {
+            Text(library.alertMessage ?? "")
+        }
+        .confirmationDialog(removing.map { "從書庫移除《\($0.title)》？" } ?? "",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible) {
+            Button("移除", role: .destructive) {
+                if let b = removing { library.remove(b.id) }
+                removing = nil
+            }
+            Button("取消", role: .cancel) { removing = nil }
+        } message: {
+            Text("書檔與閱讀進度會一起刪除。")
+        }
+        .sheet(isPresented: $turnSettingsShown) {
+            TurnSettingsSheet()
+                .environment(library)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .inkbackImport)) { _ in importerShown = true }
+        .onReceive(NotificationCenter.default.publisher(for: .inkbackTurnSettings)) { _ in turnSettingsShown = true }
+        .frame(minWidth: 720, minHeight: 460)
+    }
+
+    static let epubTypes: [UTType] = {
+        var types: [UTType] = []
+        if let t = UTType("org.idpf.epub-container") { types.append(t) }
+        if let t = UTType("org.idpf.epub-folder") { types.append(t) }
+        if let t = UTType(filenameExtension: "epub"), !types.contains(t) { types.append(t) }
+        return types.isEmpty ? [.data] : types
+    }()
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .automatic) {
+            Picker("排序", selection: Binding(get: { library.sort }, set: { library.setSort($0) })) {
+                ForEach(ShelfSort.allCases) { s in Text("依\(s.title)").tag(s) }
+            }
+            .pickerStyle(.menu)
+            .disabled(filter == .recent)
+            .help("排序方式")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { importerShown = true } label: {
+                Label("加入 EPUB", systemImage: "plus")
+            }
+            .help("加入 EPUB（也可以直接把檔案拖進視窗）")
+        }
+    }
+
+    @ViewBuilder
+    private var shelf: some View {
+        let books = library.sortedBooks(filter: filter, query: query)
+        ZStack {
+            ScrollView {
+                if filter == .making {
+                    emptyState(symbol: "gearshape.2", title: "還沒有製書中的書",
+                               detail: "之後把掃描的 PDF 拖進來，就會在這裡顯示轉換進度。")
+                } else if books.isEmpty {
+                    if query.isEmpty {
+                        emptyState(symbol: filter == .recent ? "clock" : "books.vertical",
+                                   title: filter == .recent ? "還沒有讀過的書" : "書庫是空的",
+                                   detail: "把沒有 DRM 的 EPUB 拖進這個視窗，或按右上角的「＋」加入。")
+                    } else {
+                        emptyState(symbol: "magnifyingglass", title: "找不到「\(query)」", detail: "換個書名或作者試試看。")
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 30, alignment: .top)],
+                              alignment: .leading, spacing: 34) {
+                        ForEach(books) { book in
+                            BookCard(book: book, selected: selection == book.id)
+                                .onTapGesture(count: 2) { open(book) }
+                                .onTapGesture { selection = book.id }
+                                .contextMenu {
+                                    Button("打開") { open(book) }
+                                    Button("在 Finder 中顯示") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([library.paths.epub(book.id)])
+                                    }
+                                    Divider()
+                                    Button("從書庫移除…", role: .destructive) { removing = book }
+                                }
+                        }
+                    }
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 28)
+                }
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .onTapGesture { selection = nil }
+
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
+                    .overlay(Text("放開來加入書庫").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
+                    .padding(16)
+                    .allowsHitTesting(false)
+            }
+            if library.isImporting {
+                ProgressView("正在加入…")
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter { $0.isFileURL }
+            guard !files.isEmpty else { return false }
+            Task { await library.importBooks(files) }
+            return true
+        } isTargeted: { dropTargeted = $0 }
+    }
+
+    private func emptyState(symbol: String, title: String, detail: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title).font(.title3.weight(.semibold))
+            Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 120)
+        .padding(.horizontal, 40)
+    }
+
+    private func open(_ book: BookRecord) {
+        selection = book.id
+        WindowOpener.openBook(book.id)
+    }
+}
+
+/// 書架上的一本書：封面、書名、作者、讀到幾 %
+struct BookCard: View {
+    @Environment(LibraryStore.self) private var library
+    let book: BookRecord
+    let selected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            cover
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 2,
+                                                  bottomTrailingRadius: 6, topTrailingRadius: 6))
+                .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 8)
+                .overlay {
+                    if selected {
+                        UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 2,
+                                               bottomTrailingRadius: 6, topTrailingRadius: 6)
+                            .strokeBorder(Color.accentColor, lineWidth: 3)
+                            .padding(-4)
+                    }
+                }
+                .offset(y: hovering ? -3 : 0)
+                .animation(.easeOut(duration: 0.15), value: hovering)
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(book.author.isEmpty ? "作者不詳" : book.author)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                status
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(book.title)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if book.hasCover, let img = library.cover(for: book.id) {
+            Image(nsImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .clipped()
+        } else {
+            GeneratedCover(title: book.title, author: book.author)
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if book.isNew {
+            Text("新")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4))
+        } else if book.isFinished {
+            Text("讀完").font(.system(size: 12)).foregroundStyle(.secondary)
+        } else {
+            Text("\(book.percent)%")
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 沒有封面的書：用書名產生封面。短的中文書名直排。
+struct GeneratedCover: View {
+    let title: String
+    let author: String
+
+    static let palette: [(UInt32, UInt32)] = [
+        (0x2F4858, 0xF2EFE6), (0x7A3B2E, 0xF5EADF), (0x3D5A45, 0xEEF0E6),
+        (0x4B3F6B, 0xEFEAF7), (0x6B5B2E, 0xF6F0DD), (0x264653, 0xE9F1F0),
+    ]
+
+    var colors: (Color, Color) {
+        var h: UInt32 = 0
+        for scalar in title.unicodeScalars { h = h &* 31 &+ scalar.value }
+        let c = Self.palette[Int(h % UInt32(Self.palette.count))]
+        return (Color(hex: c.0), Color(hex: c.1))
+    }
+
+    var vertical: Bool {
+        guard let first = title.unicodeScalars.first else { return false }
+        let cjk = (0x2E80 ... 0x9FFF).contains(first.value) || (0xF900 ... 0xFAFF).contains(first.value)
+        return cjk && title.count <= 10
+    }
+
+    var body: some View {
+        let (bg, fg) = colors
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .topLeading) {
+                bg
+                Rectangle().fill(.black.opacity(0.18)).frame(width: 2).padding(.leading, 5)
+                VStack(alignment: vertical ? .trailing : .leading) {
+                    if vertical {
+                        VerticalText(text: title, size: w * 0.17)
+                            .frame(maxHeight: geo.size.height * 0.74, alignment: .top)
+                    } else {
+                        Text(title)
+                            .font(.custom("Songti TC", size: w * 0.16).weight(.bold))
+                            .lineSpacing(0)
+                            .minimumScaleFactor(0.5)
+                    }
+                    Spacer(minLength: 4)
+                    Text(author)
+                        .font(.custom("Songti TC", size: max(9, w * 0.075)))
+                        .opacity(0.85)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(fg)
+                .padding(.top, geo.size.height * 0.12)
+                .padding(.horizontal, w * 0.13)
+                .padding(.bottom, w * 0.13)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: vertical ? .topTrailing : .topLeading)
+            }
+        }
+    }
+}
+
+/// 直排的書名：一字一行，太長就換到左邊下一行
+struct VerticalText: View {
+    let text: String
+    let size: CGFloat
+
+    var body: some View {
+        let chars = text.map(String.init)
+        let perColumn = 6
+        let columns = stride(from: 0, to: chars.count, by: perColumn).map { Array(chars[$0 ..< min($0 + perColumn, chars.count)]) }
+        HStack(alignment: .top, spacing: size * 0.25) {
+            ForEach(Array(columns.enumerated().reversed()), id: \.offset) { _, column in
+                VStack(spacing: size * 0.1) {
+                    ForEach(Array(column.enumerated()), id: \.offset) { _, ch in
+                        Text(ch)
+                            .font(.custom("Songti TC", size: size).weight(.bold))
+                            .minimumScaleFactor(0.5)
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB,
+                  red: Double((hex >> 16) & 0xFF) / 255,
+                  green: Double((hex >> 8) & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255,
+                  opacity: 1)
+    }
+
+    init(rgb c: RGBColor) {
+        self.init(.sRGB, red: c.r, green: c.g, blue: c.b, opacity: 1)
+    }
+}

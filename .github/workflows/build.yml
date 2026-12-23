@@ -1,0 +1,75 @@
+name: 編譯
+
+on:
+  push:
+    branches: [inkback-build]
+
+permissions:
+  contents: write   # 發布 DMG 到 Release「inkback-dev-build」
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 編譯 Inkback
+    # Apple 晶片機器（macos-15、macos-26）常排不到：2026-12-22 連續三次排隊 15 分鐘被取消。
+    # 改用 Intel 機器；App 編成通用版，在這裡也能實際執行測試。下面會自動選最新的 Xcode 26。
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DERIVED: build/DerivedData
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 選擇 Xcode 並安裝工具
+        run: |
+          mkdir -p build
+          {
+            # 優先用 Xcode 26.6；換了機器沒有這版時，改用機器上最新的 Xcode 26
+            XCODE=/Applications/Xcode_26.6.app
+            [ -d "$XCODE" ] || XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+            sudo xcode-select -s "$XCODE"
+            xcodebuild -version
+            # XcodeGen 直接下載官方釋出版（Homebrew 已不替 Intel 機器準備現成版本，現場編譯很慢）
+            curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+            unzip -q -o /tmp/xcodegen.zip -d "$HOME/tools"
+            echo "$HOME/tools/xcodegen/bin" >> "$GITHUB_PATH"
+            "$HOME/tools/xcodegen/bin/xcodegen" --version
+            command -v xcbeautify >/dev/null || brew install xcbeautify
+          } 2>&1 | tee build/tools.log
+          echo "::notice title=編譯機器::macOS $(sw_vers -productVersion)，$(uname -m)，$(xcodebuild -version | tr '\n' ' ')"
+
+      - name: 產生 Xcode 專案
+        run: xcodegen generate 2>&1 | tee build/xcodegen.log
+
+      - name: 編譯（Release）
+        run: |
+          xcodebuild -project Inkback.xcodeproj -scheme Inkback -configuration Release \
+            -derivedDataPath "$DERIVED" -destination 'generic/platform=macOS' build 2>&1 \
+            | tee build/xcodebuild.log | xcbeautify --renderer github-actions
+
+      - name: 檢查 App 與命令列工具
+        run: scripts/ci-verify.sh
+
+      - name: 單元測試
+        run: scripts/ci-test.sh
+
+      - name: 自動測試閱讀器（截圖）
+        run: scripts/ci-selftest.sh
+
+      - name: 包成 DMG
+        run: SKIP_BUILD=1 scripts/make-dmg.sh 2>&1 | tee build/make-dmg.log
+
+      - name: 發布 DMG 到 Release「inkback-dev-build」
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release.sh 2>&1 | tee build/release.log
+
+      - name: 把失敗原因寫成註記
+        if: failure()
+        run: scripts/ci-annotate-failure.sh

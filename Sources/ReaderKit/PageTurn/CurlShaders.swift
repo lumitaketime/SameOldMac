@@ -1,0 +1,125 @@
+/// 仿真翻頁的 Metal 著色器。執行時才編譯（device.makeLibrary(source:)），不需要額外的編譯步驟。
+/// 公式與 CurlGeometry.swift 相同，見 docs/page-turn.md 第 5 節。
+enum CurlShaders {
+    static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct SheetUniforms {
+        float2 size;      // 紙的寬高（點）
+        float2 axis;      // 捲軸上一點 A
+        float2 n;         // 從捲軸指向紙的自由端
+        float2 origin;    // 書脊上端在畫面上的位置
+        float2 stage;     // 畫面大小（點）
+        float r;
+        float active;
+        float dir;        // 書脊在左：1；在右：-1
+        float spread;
+        float show;       // 單頁模式背面透字的程度
+        float minShade;
+        float4 paper;
+    };
+
+    struct QuadUniforms {
+        float4 rect;
+        float2 stage;
+        float2 axis;
+        float2 n;
+        float2 origin;
+        float shadow;
+        float r;
+        float shadowWidth;
+        float dir;
+    };
+
+    struct SheetVertex {
+        float4 position [[position]];
+        float2 uv;
+        float d;          // 離捲軸的距離
+    };
+
+    struct QuadVertex {
+        float4 position [[position]];
+        float2 uv;
+        float2 stagePoint;
+    };
+
+    constexpr sampler pageSampler(filter::linear, address::clamp_to_edge);
+
+    static float4 toClip(float2 s, float2 stage, float depth) {
+        return float4(s.x / stage.x * 2.0 - 1.0, 1.0 - s.y / stage.y * 2.0, depth, 1.0);
+    }
+
+    vertex SheetVertex sheetVertex(uint id [[vertex_id]],
+                                   const device float2 *mesh [[buffer(0)]],
+                                   constant SheetUniforms &u [[buffer(1)]]) {
+        float2 m = mesh[id];
+        float2 p = m * u.size;
+        float2 q = p;
+        float z = 0.0;
+        float d = -1.0;
+        if (u.active > 0.5) {
+            d = dot(p - u.axis, u.n);
+            if (d > 0.0) {
+                if (u.r > 0.01 && d < M_PI_F * u.r) {
+                    float phi = d / u.r;
+                    q = p - u.n * d + u.n * (u.r * sin(phi));
+                    z = u.r * (1.0 - cos(phi));
+                } else {
+                    q = p - u.n * d - u.n * (d - M_PI_F * u.r);
+                    z = 2.0 * u.r + 0.5;
+                }
+            }
+        }
+        SheetVertex out;
+        float2 s = float2(u.origin.x + u.dir * q.x, u.origin.y + q.y);
+        out.position = toClip(s, u.stage, 0.5 - z / 8000.0);
+        out.uv = float2(u.dir > 0.0 ? m.x : 1.0 - m.x, m.y);
+        out.d = d;
+        return out;
+    }
+
+    fragment float4 sheetFragment(SheetVertex in [[stage_in]],
+                                  constant SheetUniforms &u [[buffer(1)]],
+                                  texture2d<float> front [[texture(0)]],
+                                  texture2d<float> back [[texture(1)]]) {
+        float phi = 0.0;
+        if (u.active > 0.5 && in.d > 0.0) {
+            phi = u.r > 0.01 ? min(in.d / u.r, M_PI_F) : M_PI_F;
+        }
+        float shade = mix(u.minShade, 1.0, abs(cos(phi)));
+        float3 c;
+        if (phi <= M_PI_2_F) {
+            c = front.sample(pageSampler, in.uv).rgb;                                   // 正面
+        } else if (u.spread > 0.5) {
+            c = back.sample(pageSampler, float2(1.0 - in.uv.x, in.uv.y)).rgb;           // 背面：下一個跨頁
+        } else {
+            c = mix(u.paper.rgb, front.sample(pageSampler, in.uv).rgb, u.show);         // 背面：透字
+        }
+        return float4(c * shade, 1.0);
+    }
+
+    vertex QuadVertex quadVertex(uint id [[vertex_id]], constant QuadUniforms &u [[buffer(1)]]) {
+        float2 corner = float2(float(id & 1), float(id >> 1));
+        QuadVertex out;
+        out.stagePoint = u.rect.xy + corner * u.rect.zw;
+        out.uv = corner;
+        out.position = toClip(out.stagePoint, u.stage, 0.9);
+        return out;
+    }
+
+    fragment float4 quadFragment(QuadVertex in [[stage_in]],
+                                 constant QuadUniforms &u [[buffer(1)]],
+                                 texture2d<float> page [[texture(0)]]) {
+        float3 c = page.sample(pageSampler, in.uv).rgb;
+        if (u.shadow > 0.0) {
+            float2 q = float2((in.stagePoint.x - u.origin.x) * u.dir, in.stagePoint.y - u.origin.y);
+            float s = dot(q - u.axis, u.n);
+            if (s > u.r) {
+                c *= 1.0 - u.shadow * (1.0 - smoothstep(u.r, u.r + u.shadowWidth, s));
+            }
+        }
+        return float4(c, 1.0);
+    }
+    """
+}

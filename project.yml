@@ -1,0 +1,149 @@
+# Inkback 的 Xcode 專案設定。
+# Inkback.xcodeproj 由 XcodeGen 從這個檔案產生，不進 git，也不要手改。
+name: Inkback
+
+options:
+  bundleIdPrefix: com.lumitaketime
+  deploymentTarget:
+    macOS: "15.0"
+  developmentLanguage: zh-Hant
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"        # 與 InkbackCore.version 相同，CI 會檢查
+    CURRENT_PROJECT_VERSION: "1"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    SWIFT_VERSION: "5.0"
+    ARCHS: $(ARCHS_STANDARD)           # 通用版：Apple 晶片＋Intel（GitHub 的 Intel 機器才能實際執行測試）
+    ONLY_ACTIVE_ARCH: NO
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"            # 臨時簽章，不需要開發者帳號
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    GENERATE_INFOPLIST_FILE: YES
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  InkbackCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/InkbackCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.InkbackCore
+        SKIP_INSTALL: YES
+
+  ReaderKit:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/ReaderKit
+        excludes:
+          - "Resources/**"
+      - path: Sources/ReaderKit/Resources/paginator.js
+        buildPhase: resources
+    dependencies:
+      - target: InkbackCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.ReaderKit
+        SKIP_INSTALL: YES
+
+  InkbackCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/InkbackCLI
+    dependencies:
+      - target: InkbackCore
+    settings:
+      base:
+        PRODUCT_NAME: inkback
+        PRODUCT_MODULE_NAME: InkbackCLI
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.inkback
+        # 放在 App 裡時從 Contents/Frameworks 找框架；在編譯資料夾裡時從同一層找
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks @executable_path"
+        SKIP_INSTALL: YES
+
+  Inkback:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/InkbackApp
+    dependencies:
+      - target: InkbackCore
+      - target: ReaderKit
+      - target: InkbackCLI
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+    info:
+      path: build/Inkback-Info.plist   # 由 XcodeGen 產生，不進 git
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSDocumentsFolderUsageDescription: Inkback 把書庫放在「文件」資料夾裡的 Inkback 資料夾。
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: EPUB 電子書
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.idpf.epub-container
+              - org.idpf.epub-folder
+    settings:
+      base:
+        PRODUCT_NAME: Inkback
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.Inkback
+        INFOPLIST_KEY_CFBundleDisplayName: Inkback
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+
+  InkbackCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/InkbackCoreTests
+    dependencies:
+      - target: InkbackCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.InkbackCoreTests
+
+  ReaderKitTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/ReaderKitTests
+    dependencies:
+      - target: ReaderKit
+      - target: InkbackCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumitaketime.ReaderKitTests
+
+schemes:
+  InkbackTests:
+    build:
+      targets:
+        InkbackCoreTests: [test]
+        ReaderKitTests: [test]
+    test:
+      config: Debug
+      targets:
+        - InkbackCoreTests
+        - ReaderKitTests
+  Inkback:
+    build:
+      targets:
+        Inkback: all
+        InkbackCLI: all
+    run:
+      config: Debug
+    archive:
+      config: Release
