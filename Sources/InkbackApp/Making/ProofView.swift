@@ -142,7 +142,7 @@ extension ScanLine {
     var identity: String { "\(page)-\(block)-\(line)" }
 }
 
-/// 一行文字。按 Return 或點到別行就存起來。
+/// 一行文字，邊打邊存
 private struct ProofLine: View {
     let text: String
     let uncertain: Bool
@@ -171,13 +171,13 @@ private struct ProofLine: View {
                 .textFieldStyle(.plain)
                 .font(.custom("Songti TC", size: 17))
                 .focused($isFocused)
-                .onSubmit { commit(draft) }
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
         .background(active ? Color.accentColor.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         .onChange(of: isFocused) { _, now in
-            if now { focus() } else { commit(draft) }
+            if now { focus() }
         }
+        .onChange(of: draft) { _, new in commit(new) }      // 邊打邊存：直接按「完成」或換頁也不會漏掉
     }
 }
