@@ -367,7 +367,16 @@ final class LibraryStore {
     /// 製書完成的 EPUB 放上書架；重新輸出時換掉舊的那本
     func addMadeBook(_ data: Data, name: String, replacing old: String?) async throws -> String {
         let id = try await importData(data, displayName: name, isSample: false)
-        if let old, old != id { remove(old) }
+        if let old, old != id {
+            // 修正錯字後重新產生：閱讀進度接到新的檔案上
+            if let before = book(old), let i = books.firstIndex(where: { $0.id == id }) {
+                books[i].position = before.position
+                books[i].progress = before.progress
+                books[i].lastOpened = before.lastOpened
+                books[i].added = before.added
+            }
+            remove(old)
+        }
         return id
     }
 

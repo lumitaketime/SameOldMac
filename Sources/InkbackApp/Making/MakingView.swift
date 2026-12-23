@@ -5,6 +5,7 @@ import InkbackCore
 struct MakingView: View {
     @Environment(MakingStore.self) private var making
     @State private var removing: MakeJob?
+    @State private var proofing: MakeJob?
 
     var body: some View {
         LazyVStack(spacing: 12) {
@@ -13,6 +14,10 @@ struct MakingView: View {
             }
         }
         .padding(28)
+        .sheet(item: $proofing) { job in
+            ProofView(jobID: job.id, title: job.info.options.title)
+                .environment(making)
+        }
         .confirmationDialog(removing.map { "刪除《\($0.info.options.title)》的製書資料？" } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible) {
@@ -80,11 +85,12 @@ struct MakingView: View {
             case .done:
                 Button("打開") { if let id = job.info.bookID { WindowOpener.openBook(id) } }
                     .disabled(job.info.bookID == nil)
+                Button("對照原書…") { proofing = job }
                 Button("另存 TXT…") { making.saveAs(job.id, .text) }
-                Button("另存 EPUB…") { making.saveAs(job.id, .epub) }
             }
             Menu {
                 if job.phase == .done {
+                    Button("另存 EPUB…") { making.saveAs(job.id, .epub) }
                     Button("另存 Markdown…") { making.saveAs(job.id, .markdown) }
                     Menu("換版式重新輸出") {
                         Button("橫排") { making.relayout(job.id, .horizontal) }

@@ -214,6 +214,18 @@ final class MakerTests: XCTestCase {
         }
     }
 
+    func testDeskew() {
+        for vertical in [false, true] {
+            let straight = sheet(vertical: vertical)
+            XCTAssertEqual(Deskew.angle(straight), 0)
+            for a in [-1.5, 0.6, 2.0] {
+                // 先弄歪再量：straighten(-a) 等於把紙順時針轉 a 度
+                let tilted = Deskew.straighten(straight, degrees: -a)
+                XCTAssertEqual(Deskew.angle(tilted), a, accuracy: 0.15)
+            }
+        }
+    }
+
     func testCancel() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("inkback-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -334,6 +334,11 @@ final class SelfTest {
         log(String(format: "- 直排範例 %d 頁，%.0f 秒做完，錯字率 %.2f%%", job.total, Date().timeIntervalSince(start), cer * 100))
         if cer > 0.2 { fail(String(format: "製書測試：錯字率太高（%.1f%%）", cer * 100)) }
 
+        let proof = host(ProofView(jobID: job.id, title: job.info.options.title).environment(making), size: CGSize(width: 1000, height: 640), title: "對照原書")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        await capture(proof, "ui-11-proof")
+        proof.close()
+
         let session = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id), position: nil,
                                     appearance: ReaderAppearance(), turnSettings: PageTurnSettings())
         let w = host(ReaderScreen(session: session).environment(library).environment(SystemAppearance.shared),

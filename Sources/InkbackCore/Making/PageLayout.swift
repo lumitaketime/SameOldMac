@@ -55,6 +55,17 @@ public struct LayoutAnalyzer {
         var threshold: UInt8
     }
 
+    /// 「！」「？」下面那一點很小，不能當成污點：正上方緊接著一筆瘦長的筆畫
+    private func isMarkDot(_ dot: InkComponent, _ all: [InkComponent], _ cs: Double) -> Bool {
+        guard dot.area >= 3 else { return false }
+        let x = Double(dot.rect.x) + Double(dot.rect.w) / 2
+        return all.contains { c in
+            let gap = Double(dot.rect.y - c.rect.maxY)
+            return gap >= 0 && gap < 0.35 * cs && Double(c.rect.w) < 0.65 * cs && Double(c.rect.h) > 0.25 * cs && Double(c.rect.h) < 0.95 * cs
+                && abs(Double(c.rect.x) + Double(c.rect.w) / 2 - x) < 0.25 * cs
+        }
+    }
+
     func prepare(_ image: GrayImage) -> Prepared {
         let hist = image.histogram
         let threshold = GrayImage.threshold(hist)
@@ -78,7 +89,7 @@ public struct LayoutAnalyzer {
             let density = Double(c.area) / Double(max(1, r.area))
             let bigFrame = (Double(r.w) > 5 * charSize && Double(r.h) > 5 * charSize) && density < 0.15
             let rule = Double(r.w) > 6 * charSize && Double(r.h) < 0.3 * charSize       // 橫線
-            let speck = r.w <= 2 && r.h <= 2 && charSize > 16                             // 污點
+            let speck = r.w <= 2 && r.h <= 2 && charSize > 16 && !isMarkDot(c, map.components, charSize)     // 污點
             if bigFrame || rule || speck {
                 removed.insert(c.label)
             } else if Double(r.w) <= max(3, 0.2 * charSize), Double(r.h) >= 0.6 * charSize, r.h >= 4 * r.w {

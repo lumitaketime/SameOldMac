@@ -137,6 +137,9 @@ struct VerticalText {
         cost[0] = 0
         for y in 1 ... H {
             let cutInk = y < H ? Double(min(profile[y - 1], profile[y])) / W : 0
+            // 字和字之間的空隙通常比字裡面的（例如「論」「言」的筆畫之間）寬
+            let gap = Double(max(0, nextInk[y] - lastInk[y] - 1))
+            let cut = y < H ? 10 * cutInk + 0.25 * max(0, 1 - gap / (0.12 * p)) : 0
             let lowest = max(0, y - maxLen)
             // 靠近開頭和結尾的一格可以比較短
             var s = y - (y == H ? 1 : minLen)
@@ -152,9 +155,11 @@ struct VerticalText {
                     let full = 4 * d * d
                     let inkHeight = Double(b - a + 1)
                     // 標點只佔半格，短一點沒關係
-                    seg = inkHeight < 0.5 * p && d < 0 ? min(full, 0.25 + 0.2 * abs(d)) : full
+                    // 欄的外框只包住墨：第一格的上引號、最後一格的句號本來就會短
+                    let small = s == 0 || y == H ? 0.08 : 0.2 + 0.2 * abs(d)
+                    seg = inkHeight < 0.5 * p && d < 0 ? min(full, small) : full
                 }
-                let total = cost[s] + seg + 5 * cutInk
+                let total = cost[s] + seg + cut
                 if total < cost[y] { cost[y] = total; from[y] = s }
             }
         }
@@ -190,6 +195,23 @@ struct VerticalText {
         if top > 0.85, right > 0.85, left < 0.7, bottom < 0.7 { return .open }
         if bottom > 0.85, left > 0.85, right < 0.7, top < 0.7 { return .close }
         return nil
+    }
+
+    /// 是不是直排的括號、書名號（︵︶︿﹀︽︾）：扁扁的、左右對稱，中間比兩邊高（或低）
+    private func isArc(_ box: PixelRect, ink: InkMap, pitch p: Double) -> Bool {
+        let w = Double(box.w) / p, h = Double(box.h) / p
+        guard w > 0.5, h > 0.12, h < 0.52, box.w >= 8 else { return false }
+        // 某幾欄裡，第一個和最後一個有墨的列
+        func span(_ from: Double, _ to: Double) -> (Double, Double)? {
+            let r = PixelRect(x: box.x + Int(from * Double(box.w)), y: box.y, w: max(1, Int((to - from) * Double(box.w))), h: box.h)
+            let q = ink.rowProfile(r)
+            guard let a = q.firstIndex(where: { $0 > 0 }), let b = q.lastIndex(where: { $0 > 0 }) else { return nil }
+            return (Double(a) / Double(box.h), Double(b + 1) / Double(box.h))
+        }
+        guard let l = span(0, 0.12), let m = span(0.42, 0.58), let r = span(0.88, 1) else { return false }
+        let up = m.0 < 0.15 && l.0 - m.0 > 0.25 && r.0 - m.0 > 0.25 && l.1 > 0.85 && r.1 > 0.85 && m.1 < 0.9
+        let down = m.1 > 0.85 && m.1 - l.1 > 0.25 && m.1 - r.1 > 0.25 && l.0 < 0.15 && r.0 < 0.15 && m.0 > 0.1
+        return up || down
     }
 
     /// 「。﹂」「：﹁」常擠在同一格：引號自己拆成一格
@@ -233,6 +255,12 @@ struct VerticalText {
         guard parts.count >= 2 else { return [cell] }
         func rect(_ a: Int, _ b: Int) -> PixelRect { PixelRect(x: cell.x, y: cell.y + a, w: cell.w, h: b - a) }
         let last = parts[parts.count - 1], first = parts[0]
+        // 「﹀，」：括號後面緊跟著小標點（後面如果是寬的筆畫，就是「合」「令」這種字，不能拆）
+        let rest = ink.tighten(rect(parts[1].0, last.1))
+        if Double(rest.w) < 0.35 * p, Double(rest.h) < 0.6 * p, isArc(ink.tighten(rect(first.0, first.1)), ink: ink, pitch: p) {
+            let cut = (first.1 + parts[1].0) / 2
+            return [rect(0, cut), rect(cut, cell.h)]
+        }
         if corner(ink.tighten(rect(last.0, last.1)), ink: ink, pitch: p) != nil {
             let cut = (parts[parts.count - 2].1 + last.0) / 2
             return splitByGap(rect(0, cut), ink: ink, pitch: p) + [rect(cut, cell.h)]
@@ -340,9 +368,7 @@ struct VerticalText {
         if h < 0.24, w > 0.32, w < 0.75, across.count == 2, abs(across[0] - across[1]) <= 2 {
             return place(body.rotatedCCW(), x: 0.5, y: 0.5)
         }
-        // 直排的括號：扁扁的一條弧線（「一」是實心的，不會被當成括號）
-        let density = Double(ink.bits.reduce(0) { $0 + Int($1) }) / Double(max(1, box.area))
-        if w > 0.5, h < 0.36, h > 0.14, density < 0.34 { return place(body.rotatedCCW(), x: 0.5, y: 0.5) }
+        if isArc(box, ink: ink, pitch: s) { return place(body.rotatedCCW(), x: 0.5, y: 0.5) }
         switch corner(box, ink: ink, pitch: s) {
         case .open?: return place(body.rotatedCCW(), x: 0.72, y: 0.36)     // ﹁ → 「
         case .close?: return place(body.rotatedCCW(), x: 0.28, y: 0.64)    // ﹂ → 」

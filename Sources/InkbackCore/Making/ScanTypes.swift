@@ -39,6 +39,8 @@ public struct ScanPage: Codable, Equatable, Sendable {
     /// 圖片區塊的相對座標
     public var pictures: [[Double]]
     public var seconds: Double
+    /// 掃描歪了幾度（順時針為正）；座標都是轉正之後的
+    public var skew: Double?
 
     public init(page: Int, width: Int, height: Int, kind: Kind, orientation: TextOrientation, charSize: Double,
                 lines: [ScanLine], pictures: [[Double]], seconds: Double) {

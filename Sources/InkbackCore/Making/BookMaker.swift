@@ -180,8 +180,8 @@ public final class BookMaker: @unchecked Sendable {
         for p in picks {
             if isCancelled { throw MakeError.cancelled }
             Self.pool {
-                guard let img = try? source.grayImage(page: p) else { return }
-                let l = LayoutAnalyzer().analyze(img)
+                guard let raw = try? source.grayImage(page: p) else { return }
+                let l = LayoutAnalyzer().analyze(Deskew.straighten(raw, degrees: Deskew.angle(raw)))
                 if l.orientationIsCertain, l.pictureRatio < 0.4 { votes += l.orientation == .vertical ? 1 : -1 }
             }
         }
@@ -190,7 +190,9 @@ public final class BookMaker: @unchecked Sendable {
 
     public func recognizePage(_ number: Int, fallback: TextOrientation, forced: TextOrientation?) throws -> ScanPage {
         let t0 = Date()
-        let image = try source.grayImage(page: number)
+        let raw = try source.grayImage(page: number)
+        let skew = Deskew.angle(raw)
+        let image = Deskew.straighten(raw, degrees: skew)
         let prepared = LayoutAnalyzer(fallback: fallback, forced: forced).prepare(image)
         let layout = prepared.layout
         let W = Double(image.width), H = Double(image.height)
@@ -200,6 +202,7 @@ public final class BookMaker: @unchecked Sendable {
         var page = ScanPage(page: number, width: image.width, height: image.height, kind: .text,
                             orientation: layout.orientation, charSize: layout.charSize, lines: [],
                             pictures: layout.pictures.map(rel), seconds: 0)
+        if skew != 0 { page.skew = skew }
         defer { page.seconds = Date().timeIntervalSince(t0) }
         if layout.inkRatio < 0.0004 {
             page.kind = .blank
