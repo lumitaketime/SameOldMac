@@ -6,6 +6,7 @@ import ReaderKit
 /// 書架（主視窗）
 struct LibraryView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(MakingStore.self) private var making
     @State private var filter: ShelfFilter = .all
     @State private var query = ""
     @State private var selection: String?
@@ -39,9 +40,9 @@ struct LibraryView: View {
                 .toolbar { toolbar }
                 .searchable(text: $query, placement: .toolbar, prompt: "搜尋書名或作者")
         }
-        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes, allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes + [.pdf], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
-                Task { await library.importBooks(urls) }
+                Task { await add(urls) }
             }
         }
         .alert("無法加入", isPresented: Binding(get: { library.alertMessage != nil },
@@ -64,6 +65,12 @@ struct LibraryView: View {
         .sheet(isPresented: $turnSettingsShown) {
             TurnSettingsSheet()
                 .environment(library)
+        }
+        .sheet(item: Binding(get: { making.drafts.first }, set: { _ in })) { draft in
+            MakeSheet(draft: draft)
+        }
+        .onChange(of: making.jobs.count) { old, new in
+            if new > old { filter = .making }
         }
         .onReceive(NotificationCenter.default.publisher(for: .inkbackImport)) { _ in importerShown = true }
         .onReceive(NotificationCenter.default.publisher(for: .inkbackTurnSettings)) { _ in turnSettingsShown = true }
@@ -90,9 +97,9 @@ struct LibraryView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button { importerShown = true } label: {
-                Label("加入 EPUB", systemImage: "plus")
+                Label("加入書", systemImage: "plus")
             }
-            .help("加入 EPUB（也可以直接把檔案拖進視窗）")
+            .help("加入 EPUB 或掃描 PDF（也可以直接把檔案拖進視窗）")
         }
     }
 
@@ -102,13 +109,17 @@ struct LibraryView: View {
         ZStack {
             ScrollView {
                 if filter == .making {
-                    emptyState(symbol: "gearshape.2", title: "還沒有製書中的書",
-                               detail: "之後把掃描的 PDF 拖進來，就會在這裡顯示轉換進度。")
+                    if making.jobs.isEmpty {
+                        emptyState(symbol: "doc.viewfinder", title: "把掃描的 PDF 拖進來",
+                                   detail: "Inkback 會辨識書頁上的文字，做成 EPUB 和 TXT，完成後自動放上書架。")
+                    } else {
+                        MakingView()
+                    }
                 } else if books.isEmpty {
                     if query.isEmpty {
                         emptyState(symbol: filter == .recent ? "clock" : "books.vertical",
                                    title: filter == .recent ? "還沒有讀過的書" : "書庫是空的",
-                                   detail: "把沒有 DRM 的 EPUB 拖進這個視窗，或按右上角的「＋」加入。")
+                                   detail: "把 EPUB 或掃描的 PDF 拖進這個視窗，或按右上角的「＋」加入。")
                     } else {
                         emptyState(symbol: "magnifyingglass", title: "找不到「\(query)」", detail: "換個書名或作者試試看。")
                     }
@@ -140,7 +151,7 @@ struct LibraryView: View {
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
-                    .overlay(Text("放開來加入書庫").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
+                    .overlay(Text("放開來加入（EPUB 或 PDF）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
                     .padding(16)
                     .allowsHitTesting(false)
             }
@@ -153,7 +164,7 @@ struct LibraryView: View {
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { $0.isFileURL }
             guard !files.isEmpty else { return false }
-            Task { await library.importBooks(files) }
+            Task { await add(files) }
             return true
         } isTargeted: { dropTargeted = $0 }
     }
@@ -170,6 +181,8 @@ struct LibraryView: View {
         .padding(.top, 120)
         .padding(.horizontal, 40)
     }
+
+    private func add(_ urls: [URL]) async { await library.addFiles(urls) }
 
     private func open(_ book: BookRecord) {
         selection = book.id
@@ -278,6 +291,12 @@ struct GeneratedCover: View {
         return cjk && title.count <= 10
     }
 
+    /// 直排封面不放括號裡的附註：《論語選讀（直排）》→「論語選讀」
+    private var shortTitle: String {
+        let main = title.prefix { $0 != "（" && $0 != "(" }
+        return main.isEmpty ? title : String(main)
+    }
+
     var body: some View {
         let (bg, fg) = colors
         GeometryReader { geo in
@@ -287,7 +306,7 @@ struct GeneratedCover: View {
                 Rectangle().fill(.black.opacity(0.18)).frame(width: 2).padding(.leading, 5)
                 VStack(alignment: vertical ? .trailing : .leading) {
                     if vertical {
-                        VerticalText(text: title, size: w * 0.17)
+                        VerticalText(text: shortTitle, size: w * 0.17)
                             .frame(maxHeight: geo.size.height * 0.74, alignment: .top)
                     } else {
                         Text(title)

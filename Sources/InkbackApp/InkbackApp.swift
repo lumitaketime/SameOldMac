@@ -12,6 +12,7 @@ struct InkbackApp: App {
         Window("書庫", id: WindowID.library) {
             LibraryView()
                 .environment(library)
+                .environment(MakingStore.shared)
                 .environment(system)
                 .background(OpenWindowCatcher())
         }
@@ -71,6 +72,9 @@ enum WindowOpener {
         }
     }
 
+    /// PDF 的確認視窗要有書庫視窗才顯示得出來
+    static func openLibrary() { action?(id: WindowID.library) }
+
     static func install(_ action: OpenWindowAction) {
         self.action = action
         let queued = pending
@@ -104,10 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let epubs = urls.filter { $0.isFileURL }
-        guard !epubs.isEmpty else { return }
+        let files = urls.filter { $0.isFileURL }
+        guard !files.isEmpty else { return }
+        if files.contains(where: { $0.pathExtension.lowercased() == "pdf" }) { WindowOpener.openLibrary() }
         Task { @MainActor in
-            let ids = await LibraryStore.shared.importBooks(epubs)
+            let ids = await LibraryStore.shared.addFiles(files)
             for id in ids { WindowOpener.openBook(id) }
         }
     }
@@ -130,7 +135,7 @@ struct InkbackCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("書庫") { openWindow(id: WindowID.library) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            Button("加入 EPUB…") { NotificationCenter.default.post(name: .inkbackImport, object: nil) }
+            Button("加入 EPUB 或 PDF…") { NotificationCenter.default.post(name: .inkbackImport, object: nil) }
                 .keyboardShortcut("o")
         }
         CommandGroup(after: .toolbar) {

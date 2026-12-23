@@ -28,6 +28,7 @@ final class SelfTest {
 
     func run() async -> Int32 {
         let fm = FileManager.default
+        ReaderView.ignoresReduceMotion = true
         try? fm.removeItem(at: output.appendingPathComponent("shots"))
         try? fm.createDirectory(at: output.appendingPathComponent("shots"), withIntermediateDirectories: true)
         log("# Inkback 自動測試")
@@ -59,6 +60,7 @@ final class SelfTest {
         }
 
         await runInterface(books: books)
+        await runMaking()
 
         log("")
         if failures.isEmpty {
@@ -225,7 +227,7 @@ final class SelfTest {
         let system = SystemAppearance.shared
         guard let book = books.first(where: { !$0.vertical }) ?? books.first else { return }
 
-        let shelf = host(LibraryView().environment(library).environment(system), size: CGSize(width: 1000, height: 640), title: "書庫")
+        let shelf = host(LibraryView().environment(library).environment(MakingStore.shared).environment(system), size: CGSize(width: 1000, height: 640), title: "書庫")
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         await capture(shelf, "ui-1-library")
         shelf.close()
@@ -299,11 +301,66 @@ final class SelfTest {
         log("")
     }
 
+    // MARK: - 製書：假的掃描 PDF 從拖入做到放上書架
+
+    private func runMaking() async {
+        log("## 製書")
+        let library = LibraryStore.shared, making = MakingStore.shared
+        guard let sample = SampleScan.make(vertical: true) else { fail("製書測試：產生不了範例掃描檔"); return }
+        let pdf = output.appendingPathComponent("論語讀本.pdf")
+        do { try sample.pdf.write(to: pdf) } catch { fail("製書測試：\(error.localizedDescription)"); return }
+        _ = await library.addFiles([pdf])
+        guard let draft = making.drafts.first else { fail("製書測試：拖入 PDF 沒有出現確認視窗：\(library.alertMessage ?? "")"); return }
+        let sheet = host(MakeSheet(draft: draft), size: CGSize(width: 620, height: 420), title: "把掃描 PDF 轉成書")
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await capture(sheet, "ui-7-make-sheet")
+        sheet.close()
+
+        let list = host(MakingView().environment(making).environment(library), size: CGSize(width: 860, height: 300), title: "製書中")
+        let start = Date()
+        await making.start(draft)
+        _ = await waitUntil(60) { (making.jobs.first?.done ?? 0) >= 2 }
+        await capture(list, "ui-8-making")
+        _ = await waitUntil(300) { making.jobs.first.map { !$0.isActive } ?? true }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        await capture(list, "ui-9-made")
+        list.close()
+        guard let job = making.jobs.first, job.phase == .done, let id = job.info.bookID, let book = library.book(id) else {
+            fail("製書測試：沒有做完：\(making.jobs.first?.statusText ?? "沒有工作")")
+            return
+        }
+        let text = (try? String(contentsOf: making.project(job.id).text, encoding: .utf8)) ?? ""
+        let cer = EditDistance.characterErrorRate(truth: sample.truth, result: text, punctuation: false)
+        log(String(format: "- 直排範例 %d 頁，%.0f 秒做完，錯字率 %.2f%%", job.total, Date().timeIntervalSince(start), cer * 100))
+        if cer > 0.2 { fail(String(format: "製書測試：錯字率太高（%.1f%%）", cer * 100)) }
+
+        let session = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id), position: nil,
+                                    appearance: ReaderAppearance(), turnSettings: PageTurnSettings())
+        let w = host(ReaderScreen(session: session).environment(library).environment(SystemAppearance.shared),
+                     size: CGSize(width: 1000, height: 640), title: book.title)
+        await session.open()
+        if await waitShown(session.readerView, after: 0, timeout: 25) {
+            for _ in 0 ..< 2 {
+                let serial = session.readerView.stateSerial
+                session.turn(.next)
+                _ = await waitShown(session.readerView, after: serial, timeout: 12)
+            }
+            await capture(w, "ui-10-made-book")
+        } else {
+            fail("製書測試：做好的書打不開")
+        }
+        w.close()
+        log("")
+    }
+
     private func host<V: SwiftUI.View>(_ view: V, size: CGSize, title: String) -> NSWindow {
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 12, y: 40), size: size),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = title
+        // 和正式的閱讀視窗一樣：標題列透明、不顯示標題
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.contentView = NSHostingView(rootView: view)
         window.setContentSize(size)
         NSApp.activate(ignoringOtherApps: true)

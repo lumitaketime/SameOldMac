@@ -30,6 +30,20 @@ else
     echo "::warning title=閱讀器測試沒通過::${line}"
   done
 fi
+# 製書測試：假的掃描 PDF → 辨識 → EPUB／TXT → 算錯字率
+CLI="${APP}/Contents/Helpers/inkback"
+OCR="${OUT}/ocr"
+if "${CLI}" sample-scan "${OCR}" >build/ocr.log 2>&1; then
+  for kind in horizontal vertical; do
+    if "${CLI}" make "${OCR}/${kind}.pdf" --out "${OCR}/${kind}" --title "論語讀本" >"${OCR}/${kind}.log" 2>&1; then
+      echo "::notice title=製書測試 ${kind}::$(grep 完成 "${OCR}/${kind}.log")；$("${CLI}" eval "${OCR}/${kind}/output/book.txt" --truth "${OCR}/${kind}.truth.txt")"
+    else
+      echo "::warning title=製書測試 ${kind} 沒通過::$(tail -c 600 "${OCR}/${kind}.log" | tr '\r\n' '  ')"
+    fi
+  done
+else
+  echo "::warning title=製書測試::產生不了範例掃描檔：$(tail -n 3 build/ocr.log | tr '\n' ' ')"
+fi
 cp build/selftest.log "${OUT}/app.log"
 (cd "${OUT}" && zip -qr ../selftest.zip . -x 'library-data/*')
 exit 0

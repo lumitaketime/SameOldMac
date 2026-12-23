@@ -17,7 +17,7 @@ extension ReaderView {
     var effectiveStyle: PageTurnStyle {
         let style = readerAppearance.turnStyle
         if style == .none { return .none }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .fade }
+        if !Self.ignoresReduceMotion, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .fade }
         if style == .curl, curlOverlay == nil { return .slide }
         return style
     }

@@ -96,6 +96,11 @@ targets:
             LSItemContentTypes:
               - org.idpf.epub-container
               - org.idpf.epub-folder
+          - CFBundleTypeName: PDF 文件
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
     settings:
       base:
         PRODUCT_NAME: Inkback

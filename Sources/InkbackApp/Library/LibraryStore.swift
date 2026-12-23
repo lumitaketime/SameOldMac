@@ -65,6 +65,8 @@ struct LibraryPaths {
     let caches: URL
 
     var books: URL { library.appendingPathComponent("Books", isDirectory: true) }
+    /// 製書的工作資料夾
+    var projects: URL { library.appendingPathComponent("Projects", isDirectory: true) }
     var settings: URL { library.appendingPathComponent("settings.json") }
     var libraryJSON: URL { support.appendingPathComponent("library.json") }
     var covers: URL { support.appendingPathComponent("Covers", isDirectory: true) }
@@ -306,7 +308,7 @@ final class LibraryStore {
         switch filter {
         case .recent: return books.filter { $0.lastOpened != nil }.count
         case .all: return books.count
-        case .making: return 0
+        case .making: return MakingStore.shared.activeCount
         }
     }
 
@@ -351,6 +353,22 @@ final class LibraryStore {
         samplesVersionDone = Self.samplesVersion
         saveNow()
         if !failed.isEmpty { NSLog("Inkback：範例書加入失敗：\(failed)") }
+    }
+
+    /// 拖進來或選取的檔案：PDF 拿去轉成書，其他當成 EPUB 加入
+    @discardableResult
+    func addFiles(_ urls: [URL]) async -> [String] {
+        let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+        let others = urls.filter { $0.pathExtension.lowercased() != "pdf" }
+        if !pdfs.isEmpty { await MakingStore.shared.propose(pdfs) }
+        return others.isEmpty ? [] : await importBooks(others)
+    }
+
+    /// 製書完成的 EPUB 放上書架；重新輸出時換掉舊的那本
+    func addMadeBook(_ data: Data, name: String, replacing old: String?) async throws -> String {
+        let id = try await importData(data, displayName: name, isSample: false)
+        if let old, old != id { remove(old) }
+        return id
     }
 
     /// 匯入 EPUB（檔案或資料夾）。回傳成功加入（或原本就在書架上）的書 ID。

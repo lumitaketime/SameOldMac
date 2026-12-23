@@ -43,6 +43,9 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
 /// 閱讀視窗的書頁區：三個位置（目前、下一個、上一個）輪流使用，翻頁時把下一個換到前面。
 @MainActor
 public final class ReaderView: NSView {
+    /// 自動測試用：測試機開了「減少動態效果」，仍要拍仿真翻頁
+    public static var ignoresReduceMotion = false
+
     public weak var delegate: ReaderViewDelegate?
     public private(set) var book: EPUBBook?
     public private(set) var readerAppearance = ReaderAppearance()
