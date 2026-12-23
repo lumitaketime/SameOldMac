@@ -32,7 +32,7 @@ enum Deskew {
             for i in 1 ..< size { let d = bins[i] - bins[i - 1]; s += d * d }
             return s
         }
-        func best(columns: Bool) -> (angle: Double, gain: Double) {
+        func best(columns: Bool) -> (angle: Double, score: Double, gain: Double) {
             let zero = max(1, score(0, columns: columns))
             var top = (0.0, zero)
             for a in stride(from: -limit, through: limit, by: 0.25) {
@@ -44,11 +44,13 @@ enum Deskew {
                 let s = score(a, columns: columns)
                 if s > top.1 { top = (a, s) }
             }
-            return (top.0, top.1)
+            return (top.0, top.1, top.1 / zero)
         }
         let rows = best(columns: false), cols = best(columns: true)
-        let pick = rows.gain > cols.gain ? rows.angle : cols.angle
-        return abs(pick) < 0.12 ? 0 : (pick * 100).rounded() / 100
+        let pick = rows.score > cols.score ? rows : cols
+        // 只有幾行字或整頁是圖的時候，投影的差別很小，不要亂轉
+        guard abs(pick.angle) >= 0.12, pick.gain > (abs(pick.angle) < 0.5 ? 1.05 : 1.2) else { return 0 }
+        return (pick.angle * 100).rounded() / 100
     }
 
     /// 把歪了 degrees 度（順時針）的圖轉正，大小不變

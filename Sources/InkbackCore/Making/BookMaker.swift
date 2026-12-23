@@ -161,7 +161,8 @@ public final class BookMaker: @unchecked Sendable {
         let exporter = BookExporter(structure: structure, options: info.options, identifier: "urn:inkback:\(info.id)")
         try Data(exporter.text().utf8).write(to: project.text, options: .atomic)
         try Data(exporter.markdown().utf8).write(to: project.markdown, options: .atomic)
-        let cover = source.jpeg(page: range.lowerBound, rect: [0, 0, 1, 1], maxDimension: 1600)
+        // 只做中間幾頁時，封面還是用整本 PDF 的第一頁
+        let cover = source.jpeg(page: 1, rect: [0, 0, 1, 1], maxDimension: 1600)
         let epub = exporter.epub(cover: cover) { page, rect in
             self.source.jpeg(page: page, rect: rect, maxDimension: 2000)
         }

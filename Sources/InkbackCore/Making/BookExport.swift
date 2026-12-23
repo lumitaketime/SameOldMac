@@ -111,7 +111,7 @@ public struct BookExporter {
         return b.build()
     }
 
-    private var firstPage: Int { options.firstPage ?? 1 }
+    private let firstPage = 1
 
     static func css(vertical: Bool) -> String {
         var s = """

@@ -138,6 +138,8 @@ public struct StructureBuilder {
     private func row(_ line: ScanLine, page: ScanPage, unit: Double, bodyUnit: Double) -> Row? {
         let text = TextCleaner.clean(line.text)
         guard !text.isEmpty, line.bbox.count == 4 else { return nil }
+        // 只有一兩個點的一行是污點
+        if text.count <= 2, text.allSatisfy({ ".·．・,，、。'`-_:：;".contains($0) }) { return nil }
         let W = Double(page.width) / unit, H = Double(page.height) / unit
         let x = line.bbox[0] * W, y = line.bbox[1] * H, w = line.bbox[2] * W, h = line.bbox[3] * H
         if line.orientation == .vertical {

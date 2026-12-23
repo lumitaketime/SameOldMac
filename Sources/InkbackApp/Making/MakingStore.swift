@@ -57,6 +57,8 @@ final class MakingStore {
     var drafts: [MakeDraft] = []
     @ObservationIgnored private var maker: BookMaker?
     @ObservationIgnored private var runningID: String?
+    /// 按了停止，但辨識還沒真的開始（正在打開 PDF）
+    @ObservationIgnored private var stopRequested = false
     @ObservationIgnored private var removedWhileRunning: Set<String> = []
 
     private var root: URL { LibraryStore.shared.paths.projects }
@@ -140,6 +142,7 @@ final class MakingStore {
 
     func stop(_ id: String) {
         if runningID == id {
+            stopRequested = true
             maker?.cancel()
         } else {
             update(id) { $0.phase = .paused }
@@ -171,6 +174,7 @@ final class MakingStore {
     private func runNext() {
         guard runningID == nil, let job = jobs.last(where: { $0.phase == .waiting }) else { return }
         runningID = job.id
+        stopRequested = false
         update(job.id) {
             $0.phase = .recognizing
             $0.started = Date()
@@ -190,7 +194,7 @@ final class MakingStore {
             let pages = try await Task.detached { try PDFPages(url: p.source) }.value
             let maker = BookMaker(project: p, source: pages, recognizer: VisionRecognizer())
             self.maker = maker
-            if removedWhileRunning.contains(id) { maker.cancel() }
+            if stopRequested || removedWhileRunning.contains(id) { maker.cancel() }
             let first = info
             info = try await Task.detached(priority: .userInitiated) { () throws -> MakeProject.Info in
                 var i = first

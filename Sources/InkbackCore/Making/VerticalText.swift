@@ -90,13 +90,34 @@ struct VerticalText {
         }.filter { !$0.isEmpty }
         columns.sort { $0.x > $1.x }
         let pitch = charPitch(columns, ink: ink, width: cw)
-        return columns.map { c in
+        // 墨比一個頓號還少的格子是污點
+        let speck = max(4, Int(0.012 * pitch * pitch))
+        func isSpeck(_ r: PixelRect) -> Bool { ink.rowProfile(r).reduce(0, +) <= speck }
+        // 同一欄中間空了很多字：是兩樣東西（例如側邊的書眉和頁碼）
+        columns = columns.flatMap { splitAtWideGaps($0, ink: ink, gap: Int(5 * pitch), noise: speck) }
+        return columns.compactMap { c in
             // 大標題那一欄的字比較大，字距跟著放大
             let big = Double(c.w) > 1.3 * cw
             let w = Double(c.w)
             let p = !big ? pitch : (Double(c.h) > 10 * w ? charPitch([c], ink: ink, width: w) : 1.06 * w)
-            return TextColumn(rect: c, cells: cells(in: c, ink: ink, pitch: p).flatMap { splitPunctuation($0, ink: ink, pitch: p) })
+            let parts = cells(in: c, ink: ink, pitch: p).filter { !isSpeck($0) }
+            guard !parts.isEmpty else { return nil }
+            return TextColumn(rect: parts.count == 1 ? ink.tighten(parts[0]) : c,
+                              cells: parts.flatMap { splitPunctuation($0, ink: ink, pitch: p) })
         }
+    }
+
+    private func splitAtWideGaps(_ c: PixelRect, ink: InkMap, gap: Int, noise: Int) -> [PixelRect] {
+        let q = ink.rowProfile(c)
+        var parts: [(Int, Int)] = [], start = -1, last = -1
+        for i in q.indices where q[i] > 0 {
+            if start < 0 { start = i } else if i - last > gap { parts.append((start, last + 1)); start = i }
+            last = i
+        }
+        if start >= 0 { parts.append((start, last + 1)) }
+        guard parts.count > 1 else { return [c] }
+        return parts.map { ink.tighten(PixelRect(x: c.x, y: c.y + $0.0, w: c.w, h: $0.1 - $0.0)) }
+            .filter { !$0.isEmpty && ink.rowProfile($0).reduce(0, +) > noise }
     }
 
     /// 上下兩個字的距離：各欄墨量曲線的自相關
