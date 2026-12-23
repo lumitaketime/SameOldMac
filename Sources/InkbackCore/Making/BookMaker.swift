@@ -30,6 +30,10 @@ public struct MakeProject: Sendable {
         public var bookID: String?
         public var created: Date
         public var finished: Date?
+        /// 大模型改了幾處
+        public var aiMessage: String?
+        /// 大模型沒做完的原因；nil 是沒有問題
+        public var aiProblem: String?
 
         public init(id: String, sourceName: String, pageCount: Int, options: MakeOptions, created: Date = Date()) {
             self.id = id; self.sourceName = sourceName; self.pageCount = pageCount
@@ -149,8 +153,8 @@ public final class BookMaker: @unchecked Sendable {
     public func export(info: MakeProject.Info) throws -> BookStructure {
         guard let range = info.pages else { throw MakeError.noPages }
         let raw = range.compactMap { project.loadPage($0) }
-        let patches = RuleReviewer.merge(project.loadPatches(), with: RuleReviewer.patches(for: raw))
-        if !patches.isEmpty { try project.savePatches(patches) }
+        let patches = project.currentPatches(raw)
+        if !patches.isEmpty || FileManager.default.fileExists(atPath: project.patches.path) { try project.savePatches(patches) }
         let pages = raw.map { MakeProject.apply(patches, to: $0) }
         let structure = StructureBuilder(title: info.options.title).build(pages)
         guard structure.characterCount > 0 || structure.chapters.contains(where: { !$0.blocks.isEmpty }) else { throw MakeError.noText }

@@ -311,10 +311,23 @@ final class SelfTest {
         do { try sample.pdf.write(to: pdf) } catch { fail("製書測試：\(error.localizedDescription)"); return }
         _ = await library.addFiles([pdf])
         guard let draft = making.drafts.first else { fail("製書測試：拖入 PDF 沒有出現確認視窗：\(library.alertMessage ?? "")"); return }
-        let sheet = host(MakeSheet(draft: draft), size: CGSize(width: 620, height: 420), title: "把掃描 PDF 轉成書")
+        let ai = AIStore.shared
+        ai.setForTesting([.claude: .ready(models: [AIModelOption(id: "opus", name: "Opus", note: "建議", efforts: ["low", "medium", "high"])], detail: "Claude Code"),
+                          .chatgpt: .signedOut, .gemini: .missing,
+                          .local: .ready(models: [AIModelOption(id: "qwen/qwen3.8-27b", name: "qwen3.8-27b", note: "已載入")], detail: "LM Studio")])
+        let sheet = host(MakeSheet(draft: draft).environment(ai), size: CGSize(width: 660, height: 560), title: "把掃描 PDF 轉成書")
         try? await Task.sleep(nanoseconds: 700_000_000)
         await capture(sheet, "ui-7-make-sheet")
         sheet.close()
+        var withAI = draft
+        withAI.options.ai = AIPlan(scan: AIChoice.standard(.claude), proof: AIChoice.standard(.chatgpt))
+        let sheet2 = host(MakeSheet(draft: withAI).environment(ai), size: CGSize(width: 660, height: 560), title: "把掃描 PDF 轉成書")
+        let settings = host(AISettingsView().environment(ai), size: CGSize(width: 640, height: 560), title: "設定")
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await capture(sheet2, "ui-12-make-sheet-ai")
+        await capture(settings, "ui-13-ai-settings")
+        sheet2.close()
+        settings.close()
 
         let list = host(MakingView().environment(making).environment(library), size: CGSize(width: 860, height: 300), title: "製書中")
         let start = Date()
@@ -339,6 +352,8 @@ final class SelfTest {
         await capture(proof, "ui-11-proof")
         proof.close()
 
+        await runAIReview(job, truth: sample.truth, before: cer)
+
         let session = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id), position: nil,
                                     appearance: ReaderAppearance(), turnSettings: PageTurnSettings())
         let w = host(ReaderScreen(session: session).environment(library).environment(SystemAppearance.shared),
@@ -356,6 +371,52 @@ final class SelfTest {
         }
         w.close()
         log("")
+    }
+
+    /// 用假的 AI（照標準答案回答）走一遍看圖核對：確認修改有套用、可以還原、停在用量上限時不會壞掉
+    private func runAIReview(_ job: MakeJob, truth: String, before: Double) async {
+        let making = MakingStore.shared
+        func finished() async -> MakeJob? {
+            _ = await waitUntil(120) { making.jobs.first { $0.id == job.id }.map { !$0.isActive } ?? true }
+            return making.jobs.first { $0.id == job.id }
+        }
+        func rate() -> Double {
+            let text = (try? String(contentsOf: making.project(job.id).text, encoding: .utf8)) ?? ""
+            return EditDistance.characterErrorRate(truth: truth, result: text, punctuation: false)
+        }
+        let plan = AIPlan(scan: AIChoice.standard(.claude))
+        making.serviceForTesting = { FakeAI(choice: $0, truth: truth, limitAfter: 1) }
+        making.review(job.id, plan, redo: false)
+        guard let first = await finished(), first.phase == .done, first.info.aiProblem != nil else { fail("AI 測試：用量到上限時沒有照樣做成書"); return }
+        let list = host(MakingView().environment(making).environment(LibraryStore.shared), size: CGSize(width: 860, height: 300), title: "製書中")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(list, "ui-14-ai-stopped")
+        making.serviceForTesting = { FakeAI(choice: $0, truth: truth, limitAfter: .max) }
+        making.resume(job.id)
+        guard let second = await finished(), second.phase == .done, second.info.aiProblem == nil, let message = second.info.aiMessage else {
+            fail("AI 測試：沒有接著做完：\(making.jobs.first?.statusText ?? "")")
+            return
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(list, "ui-15-ai-done")
+        list.close()
+        let after = rate()
+        log(String(format: "- 假 AI 看圖核對：\(message)，錯字率 %.2f%% → %.2f%%", before * 100, after * 100))
+        if after > before { fail("AI 測試：核對之後錯字反而變多") }
+
+        let sheet = host(AIReviewSheet(job: second, plan: plan).environment(making).environment(AIStore.shared), size: CGSize(width: 640, height: 320), title: "用 AI 核對")
+        let proof = host(ProofView(jobID: job.id, title: job.info.options.title).environment(making), size: CGSize(width: 1000, height: 640), title: "對照原書")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        await capture(sheet, "ui-16-ai-sheet")
+        await capture(proof, "ui-17-ai-proof")
+        sheet.close()
+        proof.close()
+
+        // 拿掉 AI 改的字：回到原來的結果
+        making.removeAI(job.id)
+        _ = await finished()
+        if abs(rate() - before) > 0.0001 { fail("AI 測試：拿掉 AI 的修改之後，和原來的結果不一樣") }
+        making.serviceForTesting = nil
     }
 
     private func host<V: SwiftUI.View>(_ view: V, size: CGSize, title: String) -> NSWindow {
@@ -452,5 +513,58 @@ final class SelfTest {
     private func fail(_ s: String) {
         failures.append(s)
         lines.append("- ❌ \(s)")
+    }
+}
+
+/// 假的看圖 AI：把每一行對到標準答案裡最像的一段，照答案回答。第一行故意說看不清楚。
+private final class FakeAI: AIService, @unchecked Sendable {
+    let choice: AIChoice
+    let parallel = 1
+    private let truth: [Character]
+    private let limitAfter: Int
+    private var asked = 0
+
+    init(choice: AIChoice, truth: String, limitAfter: Int) {
+        self.choice = choice
+        self.truth = truth.filter { !$0.isWhitespace }
+        self.limitAfter = limitAfter
+    }
+
+    func ask(_ r: AIRequest) throws -> AIReply {
+        asked += 1
+        if asked > limitAfter { throw AIError.limit(choice.provider, "測試") }
+        guard r.image != nil else { throw AIError.failed(choice.provider, "沒有收到書頁圖片") }
+        let rows = r.prompt.components(separatedBy: "電腦的辨識結果：\n").last?.split(separator: "\n") ?? []
+        let lines = rows.enumerated().compactMap { i, row -> [String: Any]? in
+            let parts = row.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let id = Int(parts[0]) else { return nil }
+            let line = Array(parts[1].filter { !$0.isWhitespace })
+            return ["id": id, "text": i == 0 ? String(line.dropLast()) + "也" : best(line), "sure": i != 0]
+        }
+        return AIReply(json: try JSONSerialization.data(withJSONObject: ["lines": lines]), usage: AIUsage(input: 3000, output: 400))
+    }
+
+    func cancel() {}
+
+    /// 答案裡和這一行最像的一段；都不像（書眉、頁碼）就照原樣
+    private func best(_ line: [Character]) -> String {
+        guard line.count >= 4, !truth.isEmpty else { return String(line) }
+        // 起點可以在答案的任何位置，記住從哪裡開始
+        var cost = [Int](repeating: 0, count: truth.count + 1), start = Array(0 ... truth.count)
+        for (i, c) in line.enumerated() {
+            var diagonal = cost[0], diagonalStart = start[0]
+            cost[0] = i + 1
+            for j in 1 ... truth.count {
+                let up = cost[j], upStart = start[j]
+                let change = diagonal + (c == truth[j - 1] ? 0 : 1)
+                if change <= up + 1, change <= cost[j - 1] + 1 { (cost[j], start[j]) = (change, diagonalStart) }
+                else if up <= cost[j - 1] { (cost[j], start[j]) = (up + 1, upStart) }
+                else { (cost[j], start[j]) = (cost[j - 1] + 1, start[j - 1]) }
+                (diagonal, diagonalStart) = (up, upStart)
+            }
+        }
+        let end = cost.indices.min { cost[$0] < cost[$1] } ?? 0
+        guard cost[end] * 3 <= line.count, start[end] < end else { return String(line) }
+        return String(truth[start[end] ..< end])
     }
 }

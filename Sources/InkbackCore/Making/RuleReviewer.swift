@@ -92,10 +92,10 @@ public enum RuleReviewer {
         return out
     }
 
-    /// 重新產生規則修改，保留人工與大模型的；使用者退回過的規則修改不再套用
-    static func merge(_ old: [Patch], with rules: [Patch]) -> [Patch] {
-        let kept = old.filter { $0.source != .rule || $0.status == .rejected }
-        let rejected = Set(kept.filter { $0.source == .rule }.map(\.id))
-        return kept + rules.filter { !rejected.contains($0.id) }
+    /// 換上重新產生的自動修改（規則與大模型）。人工改的、使用者採用或退回過的都保留，不再重複提出。
+    static func merge(_ old: [Patch], with fresh: [Patch]) -> [Patch] {
+        let kept = old.filter { $0.source == .human || $0.status == .rejected || $0.status == .human }
+        let decided = Set(kept.map(\.key))
+        return kept + fresh.filter { !decided.contains($0.key) }
     }
 }

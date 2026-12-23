@@ -15,6 +15,11 @@ public enum TextCleaner {
 
     static func isWide(_ c: Character) -> Bool { isCJK(c) || isCJKPunctuation(c) }
 
+    /// 半形與直排專用的標點 → 全形
+    static let punctuation: [Character: Character] = [",": "，", ";": "；", ":": "：", "?": "？", "!": "！", "(": "（", ")": "）",
+        "｡": "。", "､": "、", "｢": "「", "｣": "」", "﹁": "「", "﹂": "」", "﹃": "『", "﹄": "』",
+        "︵": "（", "︶": "）", "︿": "〈", "﹀": "〉", "︽": "《", "︾": "》", "︰": "：", "﹐": "，", "﹑": "、"]
+
     /// 一行文字的整理
     public static func clean(_ s: String) -> String {
         var chars = Array(radicals(s).replacingOccurrences(of: "\u{00A0}", with: " "))
@@ -31,12 +36,9 @@ public enum TextCleaner {
         }
         chars = out
         // 夾在中文裡的半形標點換成全形
-        let map: [Character: Character] = [",": "，", ";": "；", ":": "：", "?": "？", "!": "！", "(": "（", ")": "）",
-                                           "｡": "。", "､": "、", "｢": "「", "｣": "」", "﹁": "「", "﹂": "」", "﹃": "『", "﹄": "』",
-                                           "︵": "（", "︶": "）", "︿": "〈", "﹀": "〉", "︽": "《", "︾": "》", "︰": "：", "﹐": "，", "﹑": "、"]
         for i in chars.indices {
             let c = chars[i]
-            guard let full = map[c] else {
+            guard let full = punctuation[c] else {
                 // 句尾的半形句點
                 if c == ".", i > 0, isCJK(chars[i - 1]), i + 1 >= chars.count || isWide(chars[i + 1]) { chars[i] = "。" }
                 continue

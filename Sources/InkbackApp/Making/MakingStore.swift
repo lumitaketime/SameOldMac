@@ -13,9 +13,11 @@ struct MakeDraft: Identifiable {
 
 /// 製書中的一本書
 struct MakeJob: Identifiable {
-    enum Phase: Equatable { case waiting, recognizing, exporting, paused, failed, done }
+    enum Phase: Equatable { case waiting, recognizing, reviewing, exporting, paused, failed, done }
     var info: MakeProject.Info
     var phase: Phase
+    /// 正在做（或停在）哪一個 AI 步驟
+    var stage: AIStage?
     var done = 0
     var total = 0
     /// 這次開始辨識的時間與當時已完成的頁數，用來估剩餘時間
@@ -23,11 +25,11 @@ struct MakeJob: Identifiable {
     var startedFrom = 0
 
     var id: String { info.id }
-    var isActive: Bool { phase == .recognizing || phase == .exporting || phase == .waiting }
+    var isActive: Bool { phase == .recognizing || phase == .reviewing || phase == .exporting || phase == .waiting }
     var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
 
     var remaining: String? {
-        guard phase == .recognizing, let started, done - startedFrom >= 3 else { return nil }
+        guard phase == .recognizing || phase == .reviewing, let started, done - startedFrom >= 3 else { return nil }
         let perPage = Date().timeIntervalSince(started) / Double(done - startedFrom)
         let seconds = perPage * Double(total - done)
         if seconds < 60 { return "剩不到 1 分鐘" }
@@ -39,10 +41,16 @@ struct MakeJob: Identifiable {
         switch phase {
         case .waiting: return "排隊中"
         case .recognizing: return total == 0 ? "正在準備…" : "辨識文字：\(done)／\(total) 頁"
+        case .reviewing:
+            let who = (stage == .scan ? info.options.ai?.scan : info.options.ai?.proof)?.provider.name ?? "AI"
+            return total == 0 ? "正在連接 \(who)…" : "\(who) \(stage?.name ?? "核對")：\(done)／\(total) 頁"
         case .exporting: return "正在整理章節、產生 EPUB…"
-        case .paused: return "已停止，做到 \(done)／\(total) 頁"
+        case .paused:
+            if let stage { return total > 0 ? "已停止，\(stage.name)做到 \(done)／\(total) 頁" : "已停止，\(stage.name)還沒做完" }
+            return "已停止，做到 \(done)／\(total) 頁"
         case .failed: return info.message ?? "轉換失敗"
-        case .done: return "完成，已放上書架"
+        case .done:
+            return (["完成，已放上書架", info.aiMessage].compactMap { $0 }.joined(separator: "。")) + (info.aiProblem.map { "\n" + $0 } ?? "")
         }
     }
 }
@@ -56,6 +64,11 @@ final class MakingStore {
     private(set) var jobs: [MakeJob] = []
     var drafts: [MakeDraft] = []
     @ObservationIgnored private var maker: BookMaker?
+    @ObservationIgnored private var reviewer: AIReviewer?
+    /// 只重新輸出，不再問 AI（換版式、校對完更新書）
+    @ObservationIgnored private var exportOnly: Set<String> = []
+    /// 自動測試用的假 AI
+    @ObservationIgnored var serviceForTesting: ((AIChoice) -> AIService)?
     @ObservationIgnored private var runningID: String?
     /// 按了停止，但辨識還沒真的開始（正在打開 PDF）
     @ObservationIgnored private var stopRequested = false
@@ -80,7 +93,13 @@ final class MakingStore {
             switch info.status {
             case .done: job.phase = .done
             case .failed: job.phase = .failed
-            case .waiting, .running, .paused: job.phase = .paused      // 上次關掉 App 時還沒做完
+            case .waiting, .running, .paused:
+                job.phase = .paused      // 上次關掉 App 時還沒做完
+                // 字都辨識完了：是停在 AI 的步驟
+                if job.total > 0, job.done == job.total, let ai = info.options.ai, !ai.isEmpty {
+                    job.stage = ai.scan != nil && p.finishedAI(.scan, info) == 0 || ai.proof == nil ? .scan : .proof
+                    (job.done, job.total) = (0, 0)
+                }
             }
             return job
         }.sorted { $0.info.created > $1.info.created }
@@ -102,6 +121,8 @@ final class MakingStore {
                 // 掃描軟體常把檔名或「untitled」寫進 PDF 的書名，檔名通常比較準
                 let useful = title.flatMap { t in t.contains(where: TextCleaner.isCJK) ? t : nil }
                 var draft = MakeDraft(url: url, pageCount: count, options: MakeOptions(title: useful ?? fileName, author: author ?? ""))
+                let ai = AIStore.shared.settings.plan
+                draft.options.ai = ai.isEmpty ? nil : ai
                 draft.preview = jpeg.flatMap(NSImage.init(data:))
                 drafts.append(draft)
             } catch {
@@ -140,10 +161,35 @@ final class MakingStore {
         runNext()
     }
 
+    /// 用 AI 核對做好的書
+    func review(_ id: String, _ plan: AIPlan, redo: Bool) {
+        guard let job = jobs.first(where: { $0.id == id }), !job.isActive else { return }
+        if redo {
+            if plan.scan != nil { project(id).resetAI(.scan) }
+            if plan.proof != nil { project(id).resetAI(.proof) }
+        }
+        update(id) { $0.info.options.ai = plan }
+        resume(id)
+    }
+
+    /// 用現有的結果重新做成書，不再問 AI
+    func export(_ id: String) {
+        exportOnly.insert(id)
+        resume(id)
+    }
+
+    /// 拿掉 AI 自動改的字（使用者自己採用的保留）
+    func removeAI(_ id: String) {
+        AIStage.allCases.forEach(project(id).resetAI)
+        update(id) { $0.info.options.ai = nil; $0.info.aiProblem = nil }
+        export(id)
+    }
+
     func stop(_ id: String) {
         if runningID == id {
             stopRequested = true
             maker?.cancel()
+            reviewer?.cancel()
         } else {
             update(id) { $0.phase = .paused }
         }
@@ -154,6 +200,7 @@ final class MakingStore {
         if runningID == id {
             removedWhileRunning.insert(id)
             maker?.cancel()
+            reviewer?.cancel()
         } else {
             try? FileManager.default.removeItem(at: project(id).root)
         }
@@ -162,8 +209,14 @@ final class MakingStore {
 
     /// 換版式（橫排／直排）重新輸出，不必重新辨識
     func relayout(_ id: String, _ layout: MakeOptions.Direction) {
-        update(id) { $0.info.options.layout = layout; $0.phase = .waiting }
-        runNext()
+        update(id) { $0.info.options.layout = layout }
+        export(id)
+    }
+
+    /// App 要關掉了：不留下還在跑的 AI 程式和暫存的書頁
+    func quit() {
+        reviewer?.cancel()
+        AIFolder.removeAll()
     }
 
     private func update(_ id: String, _ change: (inout MakeJob) -> Void) {
@@ -178,6 +231,9 @@ final class MakingStore {
         update(job.id) {
             $0.phase = .recognizing
             $0.started = Date()
+            // 停在 AI 步驟的，頁數是那個步驟的，要重新算
+            if $0.stage != nil { ($0.done, $0.total) = (0, 0) }
+            $0.stage = nil
             $0.startedFrom = $0.done
         }
         Task { await run(job.info) }
@@ -209,7 +265,9 @@ final class MakingStore {
                 }
                 return i
             }.value
-            update(id) { $0.phase = .exporting }
+            // 沒有 AI、AI 沒做完，都還是會做成書
+            if exportOnly.remove(id) == nil { info.aiProblem = try await review(info, pages) }
+            update(id) { $0.phase = .exporting; $0.stage = nil }
             let ready = info
             let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
                 try maker.export(info: ready)
@@ -220,9 +278,11 @@ final class MakingStore {
                 info.bookID = try await LibraryStore.shared.addMadeBook(data, name: info.options.title, replacing: old)
                 info.status = .done
                 info.finished = Date()
+                let made = info
+                info.aiMessage = await Task.detached { p.aiMessage(made) }.value
                 info.message = nil
             }
-            update(id) { $0.phase = .done; $0.done = $0.total }
+            update(id) { $0.phase = .done; $0.total = ready.pages?.count ?? 0; $0.done = $0.total }
         } catch MakeError.cancelled {
             info.status = .paused
             update(id) { $0.phase = .paused }
@@ -233,6 +293,8 @@ final class MakingStore {
         }
         ProcessInfo.processInfo.endActivity(activity)
         maker = nil
+        reviewer = nil
+        exportOnly.remove(id)
         runningID = nil
         if removedWhileRunning.remove(id) != nil {
             try? FileManager.default.removeItem(at: p.root)
@@ -241,6 +303,45 @@ final class MakingStore {
             update(id) { $0.info = info }
         }
         runNext()
+    }
+
+    /// 依序做看圖核對與糾錯。回傳沒做完的原因；按了停止會丟出 cancelled。
+    private func review(_ info: MakeProject.Info, _ pages: PDFPages) async throws -> String? {
+        let id = info.id, p = project(id)
+        var problem: String?
+        for (stage, choice) in [(AIStage.scan, info.options.ai?.scan), (.proof, info.options.ai?.proof)] {
+            guard let choice else { continue }
+            if stopRequested || removedWhileRunning.contains(id) { throw MakeError.cancelled }
+            update(id) { ($0.phase, $0.stage, $0.done, $0.total, $0.started) = (.reviewing, stage, 0, 0, nil) }
+            let service: AIService
+            do {
+                if let make = serviceForTesting {
+                    service = make(choice)
+                } else {
+                    service = try await AIPrograms.service(for: choice, localServer: AIStore.shared.settings.localServer)
+                }
+            } catch {
+                return "\(stage.name)沒有開始：\(error.localizedDescription)"
+            }
+            let reviewer = AIReviewer(project: p, source: pages, service: service)
+            self.reviewer = reviewer
+            if stopRequested || removedWhileRunning.contains(id) { throw MakeError.cancelled }
+            let report = try await Task.detached(priority: .userInitiated) {
+                try reviewer.run(stage, info: info) { done, total in
+                    Task { @MainActor in
+                        MakingStore.shared.update(id) {
+                            guard $0.phase == .reviewing, $0.stage == stage else { return }
+                            if $0.started == nil { $0.started = Date(); $0.startedFrom = done }
+                            $0.done = max($0.done, done)
+                            $0.total = total
+                        }
+                    }
+                }
+            }.value
+            problem = report.problem(stage) ?? problem
+            if report.error != nil { return problem }
+        }
+        return problem
     }
 
     // MARK: - 另存

@@ -39,19 +39,58 @@ public struct Patch: Codable, Equatable, Identifiable, Sendable {
                      source: .human, model: nil, reason: nil, status: .human)
     }
 
-    /// 套用到一行文字。位置和原文對不上的修改會被略過。
-    public static func apply(_ patches: [Patch], to text: String) -> String {
-        let original = Array(text)
-        var chars = original
-        var limit = original.count + 1
-        // 從後面往前套，前面的位置才不會跑掉；重疊的只套一個，人工的優先
-        for p in patches.filter(\.applies).sorted(by: { ($0.charEnd, $0.source == .human ? 1 : 0) > ($1.charEnd, $1.source == .human ? 1 : 0) }) {
-            guard p.charStart >= 0, p.charStart <= p.charEnd, p.charEnd <= original.count, p.charEnd < limit || limit > original.count,
-                  String(original[p.charStart ..< p.charEnd]) == p.before else { continue }
-            chars.replaceSubrange(p.charStart ..< p.charEnd, with: Array(p.after))
-            limit = p.charStart + 1
+    /// 同一個地方有好幾個修改時，誰優先：人工 > 使用者採用的 > 看圖 > 看文字 > 規則
+    var priority: Int {
+        if source == .human { return 5 }
+        if status == .human { return 4 }
+        switch source {
+        case .vlm: return 3
+        case .model: return 2
+        case .candidate: return 1
+        default: return 0
         }
-        return String(chars)
+    }
+
+    /// 同一處、同樣改法的修改（不管是誰提出的）
+    public var key: String { "\(page)-\(block)-\(line)-\(charStart)-\(before)-\(after)" }
+    /// 哪一行
+    public var lineKey: String { "\(page)-\(block)-\(line)" }
+    public var isAI: Bool { source == .vlm || source == .model }
+
+    private func overlaps(_ o: Patch) -> Bool {
+        if charStart == o.charStart, charEnd == o.charEnd { return true }
+        return max(charStart, o.charStart) < min(charEnd, o.charEnd)
+            || charStart == charEnd && charStart > o.charStart && charStart < o.charEnd
+            || o.charStart == o.charEnd && o.charStart > charStart && o.charStart < charEnd
+    }
+
+    /// 真正會套用的修改，由前到後。位置和原文對不上的略過；重疊的只留優先的那一個。
+    public static func effective(_ patches: [Patch], on text: String) -> [Patch] {
+        let original = Array(text)
+        var chosen: [Patch] = []
+        for p in patches.filter(\.applies).sorted(by: { ($0.priority, $0.charEnd) > ($1.priority, $1.charEnd) }) {
+            guard p.charStart >= 0, p.charStart <= p.charEnd, p.charEnd <= original.count,
+                  String(original[p.charStart ..< p.charEnd]) == p.before, !chosen.contains(where: p.overlaps) else { continue }
+            chosen.append(p)
+        }
+        return chosen.sorted { ($0.charStart, $0.charEnd) < ($1.charStart, $1.charEnd) }
+    }
+
+    /// 套用到一行文字
+    public static func apply(_ patches: [Patch], to text: String) -> String { String(applied(patches, to: text).map(\.character)) }
+
+    /// 套用後的每個字，以及它在原文裡的位置；被改過的字沒有位置
+    static func applied(_ patches: [Patch], to text: String) -> [(character: Character, origin: Int?)] {
+        var out: [(character: Character, origin: Int?)] = []
+        var i = 0
+        let original = Array(text)
+        for p in effective(patches, on: text) {
+            while i < p.charStart { out.append((original[i], i)); i += 1 }
+            out += p.after.map { ($0, nil) }
+            i = max(i, p.charEnd)
+        }
+        while i < original.count { out.append((original[i], i)); i += 1 }
+        return out
     }
 }
 
@@ -72,17 +111,20 @@ extension MakeProject {
     }
 
     /// 使用者改好的一行；改回原樣就移除修改
-    public func setHumanText(_ text: String, for line: ScanLine) throws {
-        var all = loadPatches().filter { !($0.source == .human && $0.page == line.page && $0.block == line.block && $0.line == line.line) }
+    public static func settingHumanText(_ text: String, for line: ScanLine, in list: [Patch]) -> [Patch] {
+        let k = "\(line.page)-\(line.block)-\(line.line)"
+        var all = list.filter { !($0.source == .human && $0.lineKey == k) }
         if let p = Patch.human(line, text: text) {
             all.append(p)
         } else {
             // 改回和辨識結果一樣：這一行的自動修改都退回
-            for i in all.indices where all[i].page == line.page && all[i].block == line.block && all[i].line == line.line {
-                all[i].status = .rejected
-            }
+            for i in all.indices where all[i].lineKey == k { all[i].status = .rejected }
         }
-        try savePatches(all)
+        return all
+    }
+
+    public func setHumanText(_ text: String, for line: ScanLine) throws {
+        try savePatches(Self.settingHumanText(text, for: line, in: loadPatches()))
     }
 
     /// 套用修改後的一頁

@@ -28,6 +28,10 @@ struct InkbackApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 820)
         .commandsRemoved()
+
+        Settings {
+            AISettingsView().environment(AIStore.shared)
+        }
     }
 }
 
@@ -104,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        AIFolder.removeOld()
         Task { @MainActor in await LibraryStore.shared.installSamplesIfNeeded() }
     }
 
@@ -120,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MakingStore.shared.quit()
         LibraryStore.shared.saveNow()
         LibraryStore.shared.saveSettingsNow()
     }

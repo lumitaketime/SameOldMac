@@ -1,7 +1,8 @@
 import SwiftUI
 import InkbackCore
 
-/// 對照原書：左邊是原來的書頁，右邊是辨識出來的文字，可以直接改。改過的字存成修改清單，原始辨識結果不動。
+/// 對照原書：左邊是原來的書頁，右邊是辨識出來的文字，可以直接改；AI 改的字可以逐一還原或採用。
+/// 改過的字存成修改清單，原始辨識結果不動。
 struct ProofView: View {
     let jobID: String
     let title: String
@@ -10,7 +11,12 @@ struct ProofView: View {
     @State private var pageNumber = 1
     @State private var range = 1 ... 1
     @State private var page: ScanPage?
-    @State private var original: [String: String] = [:]
+    @State private var original: [String: ScanLine] = [:]
+    /// 整本書的修改清單。改了先留在記憶體，稍後一次寫進檔案。
+    @State private var patches: [Patch] = []
+    @State private var saving: Task<Void, Never>?
+    /// 跳到某一行：要先換頁時記在這裡
+    @State private var target: String?
     @State private var image: NSImage?
     @State private var focused: String?
     @State private var changed = false
@@ -28,6 +34,7 @@ struct ProofView: View {
         .frame(minWidth: 860, idealWidth: 1080, minHeight: 560, idealHeight: 720)
         .task { await start() }
         .task(id: pageNumber) { await load(pageNumber) }
+        .onDisappear { saveNow() }
     }
 
     private var header: some View {
@@ -42,8 +49,15 @@ struct ProofView: View {
                 .disabled(pageNumber >= range.upperBound)
                 .help("下一頁")
             Spacer()
+            if !aiMarks.isEmpty {
+                let waiting = aiMarks.filter { $0.status == .pending }.count
+                Button(waiting > 0 ? "下一處待確認（\(waiting)）" : "下一處 AI 修改（\(aiMarks.count)）") { nextMark(waitingOnly: waiting > 0) }
+                    .keyboardShortcut("g")
+                    .help("跳到下一處 AI 建議或改過的字（⌘G）")
+            }
             Button(changed ? "完成並更新書" : "完成") {
-                if changed { making.resume(jobID) }
+                saveNow()
+                if changed { making.export(jobID) }
                 dismiss()
             }
             .keyboardShortcut(.defaultAction)
@@ -78,18 +92,33 @@ struct ProofView: View {
     @ViewBuilder
     private var lines: some View {
         if let page, !page.lines.isEmpty {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(page.lines, id: \.self.identity) { line in
-                        ProofLine(text: line.text, uncertain: line.confidence < 0.5, active: focused == key(line)) {
-                            focused = key(line)
-                        } commit: { new in
-                            save(new, for: line)
+            let marks = Dictionary(grouping: visibleMarks(page)) { $0.lineKey }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(page.lines, id: \.self.identity) { line in
+                            VStack(alignment: .leading, spacing: 2) {
+                                ProofLine(text: line.text, uncertain: line.confidence < 0.5, active: focused == key(line)) {
+                                    focused = key(line)
+                                } commit: { new in
+                                    save(new, for: line)
+                                }
+                                ForEach(marks[key(line)] ?? [], id: \.key) { mark in
+                                    AIMark(patch: mark) { decide(mark, $0) }
+                                        .padding(.leading, 18)
+                                }
+                            }
                         }
                     }
+                    .padding(14)
+                    .id(page.page)
                 }
-                .padding(14)
-                .id(page.page)
+                .onChange(of: focused) { _, line in
+                    if let line, line == target {
+                        target = nil
+                        scroll.scrollTo(line, anchor: .center)
+                    }
+                }
             }
         } else {
             VStack(spacing: 8) {
@@ -106,6 +135,7 @@ struct ProofView: View {
         let p = making.project(jobID)
         guard let info = try? p.loadInfo(), let r = info.pages else { return }
         range = r
+        patches = p.loadPatches()
         pages = try? PDFPages(url: p.source)
         // 從第一個有文字的頁開始
         pageNumber = r.prefix(30).first { p.loadPage($0)?.kind == .text } ?? r.lowerBound
@@ -116,30 +146,132 @@ struct ProofView: View {
         guard let pages else { return }
         let p = making.project(jobID)
         let raw = p.loadPage(number)
-        original = Dictionary((raw?.lines ?? []).map { ($0.identity, $0.text) }, uniquingKeysWith: { a, _ in a })
-        page = raw.map { MakeProject.apply(p.loadPatches(), to: $0) }
+        original = Dictionary((raw?.lines ?? []).map { ($0.identity, $0) }, uniquingKeysWith: { a, _ in a })
+        page = raw.map { MakeProject.apply(patches, to: $0) }
         focused = nil
+        if let target, original[target] != nil {
+            // 等這一頁的文字先排好，才捲得到那一行
+            Task { @MainActor in focused = target }
+        }
         let data = await Task.detached(priority: .userInitiated) { pages.jpeg(page: number, rect: [0, 0, 1, 1], maxDimension: 2000) }.value
         guard number == pageNumber else { return }
         image = data.flatMap(NSImage.init(data:))
     }
 
     private func save(_ text: String, for line: ScanLine) {
-        guard text != line.text else { return }
-        var raw = line
-        if let o = original[line.identity], !raw.candidates.isEmpty { raw.candidates[0].text = o }
-        do {
-            try making.project(jobID).setHumanText(text, for: raw)
-            if let i = page?.lines.firstIndex(where: { $0.identity == line.identity }) { page?.lines[i].candidates[0].text = text }
-            changed = true
-        } catch {
+        guard text != line.text, let raw = original[line.identity] else { return }
+        patches = MakeProject.settingHumanText(text, for: raw, in: patches)
+        if let i = page?.lines.firstIndex(where: { $0.identity == line.identity }), page?.lines[i].candidates.isEmpty == false {
+            page?.lines[i].candidates[0].text = text
+        }
+        saveSoon()
+    }
+
+    private func saveSoon() {
+        changed = true
+        saving?.cancel()
+        saving = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if !Task.isCancelled { saveNow() }
+        }
+    }
+
+    private func saveNow() {
+        guard saving != nil else { return }
+        saving?.cancel()
+        saving = nil
+        do { try making.project(jobID).savePatches(patches) } catch {
             LibraryStore.shared.alertMessage = "修改沒有存起來：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - AI 改的字
+
+    /// 整本書裡 AI 提出的修改；自己打字改過的行、已經退回的不算
+    private var aiMarks: [Patch] {
+        let human = Set(patches.filter { $0.source == .human }.map(\.lineKey))
+        return patches.filter { $0.isAI && $0.status != .rejected && range.contains($0.page) && !human.contains($0.lineKey) }
+            .sorted { ($0.page, $0.block, $0.line, $0.charStart) < ($1.page, $1.block, $1.line, $1.charStart) }
+    }
+
+    /// 這一頁要顯示的，包括剛退回的（可以反悔）
+    private func visibleMarks(_ page: ScanPage) -> [Patch] {
+        let mine = patches.filter { $0.page == page.page }
+        let human = Set(mine.filter { $0.source == .human }.map(\.lineKey))
+        return mine.filter { $0.isAI && !human.contains($0.lineKey) }.sorted { $0.charStart < $1.charStart }
+    }
+
+    private func decide(_ mark: Patch, _ status: Patch.Status) {
+        for i in patches.indices where patches[i].key == mark.key && patches[i].source != .human { patches[i].status = status }
+        if let i = page?.lines.firstIndex(where: { $0.identity == mark.lineKey }), let raw = original[mark.lineKey], page?.lines[i].candidates.isEmpty == false {
+            page?.lines[i].candidates[0].text = Patch.apply(patches.filter { $0.lineKey == mark.lineKey }, to: raw.text)
+        }
+        focused = mark.lineKey
+        saveSoon()
+    }
+
+    private func nextMark(waitingOnly: Bool) {
+        let list = aiMarks.filter { !waitingOnly || $0.status == .pending }
+        guard !list.isEmpty else { return }
+        // 從目前這一行往後找，到底了就從頭開始
+        let here = focused.flatMap { original[$0] }
+        let next = list.first { m in
+            guard let here else { return m.page >= pageNumber }
+            return (m.page, m.block, m.line) > (here.page, here.block, here.line)
+        } ?? list[0]
+        target = next.lineKey
+        if next.page == pageNumber {
+            if focused == next.lineKey { focused = nil }
+            Task { @MainActor in focused = next.lineKey }
+        } else {
+            pageNumber = next.page
         }
     }
 }
 
 extension ScanLine {
     var identity: String { "\(page)-\(block)-\(line)" }
+}
+
+/// AI 對一行的一處修改：改了什麼、為什麼、要不要
+private struct AIMark: View {
+    let patch: Patch
+    let decide: (Patch.Status) -> Void
+
+    private var what: String {
+        if patch.before.isEmpty { return "加上「\(patch.after)」" }
+        if patch.after.isEmpty { return "刪掉「\(patch.before)」" }
+        return "「\(patch.before)」改成「\(patch.after)」"
+    }
+
+    private var state: String {
+        switch patch.status {
+        case .pending: return "AI 建議："
+        case .rejected: return "不改："
+        case .auto, .human: return "AI 已改："
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "sparkles").foregroundStyle(patch.status == .pending ? Color.orange : patch.status == .rejected ? Color.secondary : Color.green)
+            Text(state + what).lineLimit(3)
+            Text([patch.reason, patch.model].compactMap { $0 }.joined(separator: "，")).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 4)
+            switch patch.status {
+            case .pending:
+                Button("採用") { decide(.human) }
+                Button("不改") { decide(.rejected) }
+            case .rejected:
+                Button("採用") { decide(.human) }
+            case .auto, .human:
+                Button("還原") { decide(.rejected) }
+            }
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.vertical, 2)
+    }
 }
 
 /// 一行文字，邊打邊存
@@ -178,6 +310,7 @@ private struct ProofLine: View {
         .onChange(of: isFocused) { _, now in
             if now { focus() }
         }
+        .onChange(of: text) { _, new in if new != draft { draft = new } }      // 採用或還原 AI 的修改
         .onChange(of: draft) { _, new in commit(new) }      // 邊打邊存：直接按「完成」或換頁也不會漏掉
     }
 }

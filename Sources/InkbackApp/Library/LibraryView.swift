@@ -67,7 +67,7 @@ struct LibraryView: View {
                 .environment(library)
         }
         .sheet(item: Binding(get: { making.drafts.first }, set: { _ in })) { draft in
-            MakeSheet(draft: draft)
+            MakeSheet(draft: draft).environment(AIStore.shared)
         }
         .onChange(of: making.jobs.count) { old, new in
             if new > old { filter = .making }

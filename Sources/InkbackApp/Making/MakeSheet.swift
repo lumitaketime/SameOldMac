@@ -4,6 +4,7 @@ import InkbackCore
 /// 拖入 PDF 後的確認視窗：書名、作者、文字方向、頁碼範圍
 struct MakeSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AIStore.self) private var ai
     @State var draft: MakeDraft
     @State private var first: Int
     @State private var last: Int
@@ -12,6 +13,10 @@ struct MakeSheet: View {
         _draft = State(initialValue: draft)
         _first = State(initialValue: 1)
         _last = State(initialValue: draft.pageCount)
+    }
+
+    private var plan: Binding<AIPlan> {
+        Binding(get: { draft.options.ai ?? AIPlan() }, set: { draft.options.ai = $0.isEmpty ? nil : $0 })
     }
 
     private var rangeIsValid: Bool { first >= 1 && last <= draft.pageCount && first <= last }
@@ -45,7 +50,12 @@ struct MakeSheet: View {
                     }
                 }
             }
-            Text("文字辨識全部在這台 Mac 上進行，不會上傳。第一次可以先做十幾頁看看效果。完成後會自動放上書架，也能另存成 TXT 或 EPUB。")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("AI 協助（可以不用）").font(.headline)
+                AIChoiceRow(stage: .scan, choice: plan.scan)
+                AIChoiceRow(stage: .proof, choice: plan.proof)
+            }
+            Text(AIStore.notice(plan.wrappedValue) + "完成後會自動放上書架，也能另存成 TXT 或 EPUB。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -58,11 +68,13 @@ struct MakeSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button("開始轉換") { begin() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!rangeIsValid || draft.options.title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!rangeIsValid || draft.options.title.trimmingCharacters(in: .whitespaces).isEmpty
+                        || ai.problem(plan.wrappedValue) != nil)
             }
         }
         .padding(24)
-        .frame(width: 620)
+        .frame(width: 660)
+        .onAppear { ai.refresh() }
     }
 
     @ViewBuilder

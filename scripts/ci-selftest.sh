@@ -34,6 +34,7 @@ fi
 CLI="${APP}/Contents/Helpers/inkback"
 limit() { perl -e 'alarm shift; exec @ARGV or die' "$@"; }   # Mac 沒有 timeout 指令
 OCR="${OUT}/ocr"
+limit 60 "${CLI}" ai >"${OUT}/ai.log" 2>&1 || echo "::warning title=AI 狀態檢查::$(tail -c 300 "${OUT}/ai.log" | tr '\n' ' ')"
 if limit 60 "${CLI}" sample-scan "${OCR}" >build/ocr.log 2>&1; then
   for kind in horizontal vertical; do
     if limit 240 "${CLI}" make "${OCR}/${kind}.pdf" --out "${OCR}/${kind}" --title "論語讀本" >"${OCR}/${kind}.log" 2>&1; then

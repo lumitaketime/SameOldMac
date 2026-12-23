@@ -17,6 +17,61 @@ func option(_ name: String) -> String? {
     return arguments[i + 1]
 }
 
+final class ResultBox<T>: @unchecked Sendable { var value: Result<T, Error>? }
+
+/// 等一個 async 的工作做完
+func wait<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) throws -> T {
+    let box = ResultBox<T>(), done = DispatchSemaphore(value: 0)
+    Task.detached {
+        do { box.value = .success(try await body()) } catch { box.value = .failure(error) }
+        done.signal()
+    }
+    done.wait()
+    return try box.value!.get()
+}
+
+/// App 的設定檔；命令列也用裡面的本機模型位址
+let settings = AISettings.load(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Inkback/settings.json"))
+
+/// 「--ai-scan claude:sonnet」
+func aiChoice(_ name: String) -> AIChoice? {
+    guard let text = option(name) else { return nil }
+    guard let c = AIChoice(argument: text) else { fail("\(name) 要寫 claude、chatgpt、gemini 或 local，後面可以加「:模型名稱」", code: 64) }
+    return c
+}
+
+/// 大模型看圖核對、糾錯。沒做完時回傳原因，書還是會照樣輸出。
+func review(_ project: MakeProject, _ source: PageSource, _ info: MakeProject.Info) throws -> String? {
+    var problem: String?
+    for (stage, choice) in [(AIStage.scan, info.options.ai?.scan), (.proof, info.options.ai?.proof)] {
+        guard let choice else { continue }
+        let server = settings.localServer
+        let service: AIService
+        do { service = try wait { try await AIPrograms.service(for: choice, localServer: server) } } catch { return "\(stage.name)沒有開始：\(error.localizedDescription)" }
+        let report = try AIReviewer(project: project, source: source, service: service).run(stage, info: info) { done, total in
+            FileHandle.standardError.write(Data("\r\(stage.name)（\(service.choice.label)）：\(done)／\(total) 頁".utf8))
+        }
+        FileHandle.standardError.write(Data("\n".utf8))
+        problem = report.problem(stage) ?? problem
+        if report.error != nil { return problem }
+    }
+    return problem
+}
+
+func listAI() {
+    for p in AIProvider.allCases {
+        let server = settings.localServer
+        let state = (try? wait { await AIPrograms.check(p, localServer: server) }) ?? .missing
+        switch state {
+        case .missing: print("\(p.name)：\(p == .local ? "LM Studio 或 Ollama 沒有打開" : "還沒安裝 \(p.programName)")")
+        case .signedOut: print("\(p.name)：還沒登入")
+        case .ready(let models, let detail):
+            print("\(p.name)：可以用（\(detail)）")
+            for m in models where !m.id.isEmpty { print("    \(p.rawValue):\(m.id)" + (m.note.isEmpty ? "" : "　\(m.note)")) }
+        }
+    }
+}
+
 func makeBook(_ pdf: URL) {
     #if canImport(Vision)
     do {
@@ -29,6 +84,8 @@ func makeBook(_ pdf: URL) {
             options.firstPage = first
             options.lastPage = range.last
         }
+        let plan = AIPlan(scan: aiChoice("--ai-scan"), proof: aiChoice("--ai-proof"))
+        options.ai = plan.isEmpty ? nil : plan
         let project = MakeProject(root: URL(fileURLWithPath: out, isDirectory: true))
         var info = MakeProject.Info(id: pdf.deletingPathExtension().lastPathComponent, sourceName: pdf.lastPathComponent,
                                     pageCount: pages.pageCount, options: options)
@@ -39,11 +96,15 @@ func makeBook(_ pdf: URL) {
             FileHandle.standardError.write(Data("\r辨識中：\(done)／\(total) 頁".utf8))
         }
         FileHandle.standardError.write(Data("\n".utf8))
+        info.aiProblem = try review(project, pages, info)
         let book = try maker.export(info: info)
+        info.aiMessage = project.aiMessage(info)
         info.status = .done
         info.finished = Date()
         try project.saveInfo(info)
         print("完成：\(book.chapters.count) 章、\(book.characterCount) 字、\(book.vertical ? "直排" : "橫排")，花了 \(Int(Date().timeIntervalSince(start))) 秒")
+        if let m = info.aiMessage { print(m) }
+        if let p = info.aiProblem { print("注意：\(p)。再執行一次同樣的指令會從沒做完的頁接下去") }
         for u in [project.epub, project.text, project.markdown] { print(u.path) }
     } catch {
         fail("轉換失敗：\(error.localizedDescription)")
@@ -115,6 +176,10 @@ case "make":
     guard arguments.count >= 2, !arguments[1].hasPrefix("--") else { fail("用法：inkback make <書.pdf> --out <資料夾>", code: 64) }
     makeBook(URL(fileURLWithPath: arguments[1]))
 
+case "ai":
+    // inkback ai：這台 Mac 上可以用哪些大模型
+    listAI()
+
 case "sample-scan":
     // inkback sample-scan <資料夾>：產生假的掃描版 PDF 和標準答案
     guard arguments.count >= 2 else { fail("用法：inkback sample-scan <資料夾>", code: 64) }
@@ -146,6 +211,9 @@ case "", "--help", "-h", "help":
           --direction auto｜horizontal｜vertical   原書的文字方向，預設自動判斷
           --layout auto｜horizontal｜vertical      輸出的版式，預設照原書
           --pages 10-20                           只做這幾頁
+          --ai-scan claude   --ai-proof chatgpt   用大模型看圖核對、糾錯（claude、chatgpt、gemini、local，
+                                                  後面可以加「:模型名稱」；不寫就完全在本機辨識）
+      inkback ai                     這台 Mac 上可以用哪些大模型
       inkback eval <結果.txt> --truth <答案.txt>
                                      和標準答案比對，算錯字率
       inkback sample-scan <資料夾>    產生測試用的假掃描 PDF 和標準答案

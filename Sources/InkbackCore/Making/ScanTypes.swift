@@ -62,6 +62,8 @@ public struct MakeOptions: Codable, Equatable, Sendable {
     /// 只做第幾頁到第幾頁（1 起算）；nil 是整本
     public var firstPage: Int?
     public var lastPage: Int?
+    /// 要用哪些大模型；nil 是都不用
+    public var ai: AIPlan?
 
     public init(title: String, author: String = "") {
         self.title = title
