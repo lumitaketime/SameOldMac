@@ -67,6 +67,7 @@ final class PatchTests: XCTestCase {
         }
         XCTAssertEqual(fix("子日：「學而時習之」有子日「其為人也"), "子曰：「學而時習之」有子曰「其為人也")
         XCTAssertEqual(fix("子夏日：「賢賢易色」曾子目：「唯」"), "子夏曰：「賢賢易色」曾子曰：「唯」")
+        XCTAssertEqual(fix("子目　「由！」"), "子曰　「由！」")
         XCTAssertEqual(fix("一言以蔽之，日：『思無邪』。"), "一言以蔽之，曰：『思無邪』。")
         XCTAssertEqual(fix("他己經走了，間題是自已的"), "他已經走了，問題是自己的")
         XCTAssertEqual(fix("門人間日：「何謂也？」"), "門人問曰：「何謂也？」")

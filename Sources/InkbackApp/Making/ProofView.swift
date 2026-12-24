@@ -256,7 +256,8 @@ private struct AIMark: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "sparkles").foregroundStyle(patch.status == .pending ? Color.orange : patch.status == .rejected ? Color.secondary : Color.green)
             Text(state + what).lineLimit(3)
-            Text([patch.reason, patch.model].compactMap { $0 }.joined(separator: "，")).foregroundStyle(.secondary).lineLimit(1)
+            Text(patch.reason ?? "").foregroundStyle(.secondary).lineLimit(2)
+                .help(patch.model.map { "由 \($0) 提出" } ?? "")
             Spacer(minLength: 4)
             switch patch.status {
             case .pending:

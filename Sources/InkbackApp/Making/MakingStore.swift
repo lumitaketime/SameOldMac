@@ -257,6 +257,7 @@ final class MakingStore {
                 try maker.recognize(info: &i) { done, total in
                     Task { @MainActor in
                         MakingStore.shared.update(id) {
+                            guard $0.phase == .recognizing else { return }      // 晚到的進度，不要蓋掉 AI 步驟的
                             if $0.total == 0 || $0.done == 0 { $0.startedFrom = done }
                             $0.done = max($0.done, done)
                             $0.total = total

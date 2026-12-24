@@ -338,7 +338,7 @@ final class SelfTest {
         try? await Task.sleep(nanoseconds: 400_000_000)
         await capture(list, "ui-9-made")
         list.close()
-        guard let job = making.jobs.first, job.phase == .done, let id = job.info.bookID, let book = library.book(id) else {
+        guard let job = making.jobs.first, job.phase == .done, let made = job.info.bookID, library.book(made) != nil else {
             fail("製書測試：沒有做完：\(making.jobs.first?.statusText ?? "沒有工作")")
             return
         }
@@ -354,6 +354,8 @@ final class SelfTest {
 
         await runAIReview(job, truth: sample.truth, before: cer)
 
+        // 重新輸出過，書架上是新的檔案
+        guard let id = making.jobs.first?.info.bookID, let book = library.book(id) else { fail("製書測試：重新輸出之後，書架上找不到書"); return }
         let session = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id), position: nil,
                                     appearance: ReaderAppearance(), turnSettings: PageTurnSettings())
         let w = host(ReaderScreen(session: session).environment(library).environment(SystemAppearance.shared),

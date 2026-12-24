@@ -71,11 +71,11 @@ public enum RuleReviewer {
                 for i in c.indices where c[i] == "日" || c[i] == "目" || c[i] == "曰" {
                     // 「子日：「學而…」→ 曰
                     var j = i + 1
-                    while j < c.count, c[j] == " " { j += 1 }
+                    while j < c.count, c[j].isWhitespace { j += 1 }
                     let colon = j < c.count && (c[j] == "：" || c[j] == ":" || c[j] == "︰")
                     if colon {
                         j += 1
-                        while j < c.count, c[j] == " " { j += 1 }
+                        while j < c.count, c[j].isWhitespace { j += 1 }
                     }
                     let quote = j < c.count && "「『｢“\"﹁﹃".contains(c[j])
                     // 冒號在行尾，引號在下一行，也算
