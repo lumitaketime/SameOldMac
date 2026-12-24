@@ -202,6 +202,25 @@ final class BookFilesTests: XCTestCase {
         XCTAssertEqual(BookFiles.fingerprint(Data()).count, 16)
     }
 
+    /// 書庫和閱讀視窗同時解開同一本書，不能撞在一起
+    func testExtractTwiceAtTheSameTime() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("inkback-together-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let epub = base.appendingPathComponent("a.epub"), out = base.appendingPathComponent("books/a")
+        try SampleBooks.vertical().data.write(to: epub)
+        let lock = NSLock()
+        var errors: [String] = []
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            do { try BookFiles.extract(epub: epub, to: out) } catch {
+                lock.lock(); errors.append("\(error)"); lock.unlock()
+            }
+        }
+        XCTAssertEqual(errors, [])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: base.appendingPathComponent("books").path), ["a"])
+    }
+
     func testExtractSkipsWhenUnchanged() throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("inkback-extract-\(UUID().uuidString)")

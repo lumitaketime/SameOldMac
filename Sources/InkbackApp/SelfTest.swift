@@ -504,8 +504,18 @@ final class SelfTest {
         session.toggleBookmark()
         try? await Task.sleep(nanoseconds: 900_000_000)
         await capture(w, "ui-23-marks-\(tag)")
+        if let live = loadShot("ui-23-marks-\(tag)") {
+            let c = markColors(live)
+            if c.yellow < 300 { fail("\(tag)：畫面上看不到螢光筆") }
+            if c.orange > 200 { fail("\(tag)：關掉搜尋以後，橘色標示還在") }
+        }
         if !view.showsRibbon || !session.isBookmarked { fail("\(tag)：加了書籤，沒有出現緞帶") }
-        if view.supportsCurl, let image = await view.curlPreview(forward: true, progress: 0.35, cornerDrag: true) { save(image, "ui-24-marks-curl-\(tag)") }
+        if view.supportsCurl, let image = await view.curlPreview(forward: true, progress: 0.35, cornerDrag: true) {
+            save(image, "ui-24-marks-curl-\(tag)")
+            let c = markColors(image)
+            if c.yellow < 300 { fail("\(tag)：翻頁時看不到螢光筆") }
+            if c.orange > 200 { fail("\(tag)：翻頁時還看得到搜尋標示") }
+        }
 
         // 5. 點螢光筆：跳出選單，可以寫筆記
         if let id = firstID, let mark = session.notes.highlight(id), let box = await view.box(mark.start + 1, mark.start + 2) {
@@ -540,7 +550,7 @@ final class SelfTest {
         if let id = session.notes.highlights.first(where: { !$0.note.isEmpty })?.id, let h = session.notes.highlight(id) {
             var sel = pick(h.start, h.end)
             sel.markID = id
-            for editing in [false, true] {
+            for editing in Self.canDrawMenus ? [false, true] : [] {
                 log("- 選單（\(editing ? "寫筆記" : "一般")）")
                 let menu = host(SelectionMenu(session: session, selection: sel, editing: editing) {}.padding(20),
                                 size: CGSize(width: 340, height: 300), title: "選單")
@@ -550,6 +560,15 @@ final class SelfTest {
             }
         }
         log("")
+    }
+
+    /// GitHub 的 Intel 機器是虛擬機，沒有真正的顯示晶片，macOS 畫這個選單時會自己中止；那裡不拍
+    private static var canDrawMenus: Bool {
+        #if arch(x86_64)
+        return false
+        #else
+        return true
+        #endif
     }
 
     // MARK: - 對照原書：在閱讀器裡找到原書的那一行，改字、更新、還原
@@ -776,6 +795,30 @@ final class SelfTest {
             if d > 24 { different += 1 }
         }
         return Double(different) / Double(w * h)
+    }
+
+    /// 白色紙上，黃色螢光筆和橘色搜尋標示各有幾個像素
+    private func markColors(_ image: CGImage) -> (yellow: Int, orange: Int) {
+        let w = image.width, h = image.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { buf in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        var yellow = 0, orange = 0
+        for i in stride(from: 0, to: px.count, by: 4) where px[i] > 235 {
+            let g = px[i + 1], b = px[i + 2]
+            if g > 222, b < 200 { yellow += 1 } else if g >= 170, g <= 212, b < 160 { orange += 1 }
+        }
+        return (yellow, orange)
+    }
+
+    private func loadShot(_ name: String) -> CGImage? {
+        let url = output.appendingPathComponent("shots/\(name).png")
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     private func waitShown(_ view: ReaderView, after serial: Int, timeout: Double) async -> Bool {

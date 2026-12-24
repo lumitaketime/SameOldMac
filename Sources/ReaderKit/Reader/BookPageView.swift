@@ -239,7 +239,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
         let token = loadToken
         let done = await call("return window.inkback ? window.inkback.setMarks(list) : null;", ["list": marks.map(\.jsValue)])
         guard token == loadToken else { return }
-        marksRevision = revision
+        marksRevision = max(marksRevision, revision)
         marksWork = done == "1"
     }
 

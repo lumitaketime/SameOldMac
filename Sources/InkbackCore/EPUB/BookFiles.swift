@@ -18,6 +18,9 @@ public enum BookFiles {
 
     /// 解開 EPUB 到資料夾。已經解開、而且來源檔案沒變（大小與修改時間相同）就跳過。
     public static func extract(epub: URL, to directory: URL) throws {
+        // 書庫和閱讀視窗可能同時要解開同一本書；一次只做一個，後來的會看到已經解好了
+        extractLock.lock()
+        defer { extractLock.unlock() }
         let fm = FileManager.default
         let marker = directory.appendingPathComponent(".inkback-source")
         let stamp = try sourceStamp(epub)
@@ -34,6 +37,8 @@ public enum BookFiles {
         try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.moveItem(at: temp, to: directory)
     }
+
+    private static let extractLock = NSLock()
 
     static func sourceStamp(_ url: URL) throws -> String {
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)

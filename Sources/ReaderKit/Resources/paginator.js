@@ -339,6 +339,23 @@
     return true;
   }
 
+  // 改了螢光筆，WebKit 只重畫一部分：拿掉的還留著、底線缺一截。
+  // 根元素的背景位置一變，就會整頁重畫（只有底色、沒有背景圖，看不出差別）
+  var flip = false;
+  function repaintAll() {
+    flip = !flip;
+    setImportant(document.documentElement, 'background-position', flip ? '1px 0px' : '0px 0px');
+  }
+
+  // 等畫面真的畫好。蓋在後面的頁面不一定會收到 requestAnimationFrame，所以最多等 150 毫秒
+  function afterPaint(value) {
+    return new Promise(function (resolve) {
+      var done = function () { resolve(value); };
+      requestAnimationFrame(function () { requestAnimationFrame(done); });
+      setTimeout(done, 150);
+    });
+  }
+
   // 一段範圍在畫面上的外框（只算目前這頁看得到的部分）
   function visibleBox(r) {
     var W = window.innerWidth, H = window.innerHeight, box = null, rs = r.getClientRects();
@@ -461,7 +478,10 @@
     // 換掉全部標記：[{ id, start, end, name }]
     setMarks: function (list) {
       marks = list.map(function (m) { return { id: m.id, start: m.start, end: m.end, name: m.name }; });
-      return drawMarks() ? '1' : '0';
+      var before = drawn.length, ok = drawMarks() ? '1' : '0';
+      if (!before && !drawn.length) return ok;       // 本來就沒有、現在也沒有：不用重畫
+      repaintAll();
+      return afterPaint(ok);
     },
     // 測試用：選取一段文字，和使用者用滑鼠選的一樣
     select: function (start, end) {
