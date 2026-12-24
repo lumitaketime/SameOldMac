@@ -96,10 +96,15 @@ struct SearchPanel: View {
 struct FindBar: View {
     let session: ReaderSession
 
+    private var short: String {
+        let q = session.searchResult?.query ?? ""
+        return q.count > 14 ? q.prefix(13) + "…" : q
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Button { session.setPanel(.search) } label: {
-                Text("「\(session.searchResult?.query ?? "")」").lineLimit(1).frame(maxWidth: 160)
+                Text("「\(short)」")
             }
             .help("回到搜尋結果")
             Text("第 \((session.findIndex ?? 0) + 1) 筆／共 \(session.searchResult?.hits.count ?? 0) 筆").monospacedDigit().foregroundStyle(.secondary)

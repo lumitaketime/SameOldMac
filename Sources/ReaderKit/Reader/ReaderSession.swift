@@ -42,6 +42,8 @@ public final class ReaderSession {
     @ObservationIgnored public var onNotesChange: ((ReadingNotes) -> Void)?
     /// 全書的文字，搜尋和筆記用
     @ObservationIgnored public private(set) var texts: BookTexts?
+    /// 正在跳到別的地方，state 還是跳之前的
+    @ObservationIgnored private var isJumping = false
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private let initialPosition: BookPosition?
@@ -308,7 +310,8 @@ extension ReaderSession {
 
     /// 跳到某個位置；已經在畫面上就不動
     public func go(spine: Int, offset: Int) {
-        if state?.shows(spine: spine, offset: offset) == true { return }
+        if !isJumping, state?.shows(spine: spine, offset: offset) == true { return }
+        isJumping = true
         readerView.go(to: BookPosition(spine: spine, offset: offset, fraction: 0))
     }
 
@@ -382,6 +385,7 @@ extension ReaderSession: ReaderViewDelegate {
     public func readerView(_ view: ReaderView, didShow state: ReaderPageState) {
         self.state = state
         isLoading = false
+        isJumping = false
         // 翻到別頁了：選單不留在原地
         if let s = selection, !state.shows(spine: s.spine, offset: s.start) { selection = nil }
         guard let book else { return }

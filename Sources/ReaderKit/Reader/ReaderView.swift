@@ -195,6 +195,10 @@ public final class ReaderView: NSView {
     // MARK: - 打開書與設定
 
     public func open(book: EPUBBook, root: URL, position: BookPosition?) {
+        if let old = self.root, old != root {
+            for slot in [current, next, previous] { slot.discardPages() }
+            renewCounterPage()
+        }
         self.book = book
         self.root = root
         isVertical = book.hasVerticalWriting
@@ -220,7 +224,10 @@ public final class ReaderView: NSView {
         root = newRoot
         layoutKey += 1
         counts = [:]
-        next.reset()
+        next.discardPages()
+        previous.discardPages()
+        renewCounterPage()
+        applyGeometryFrames()
         let key = layoutKey
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -234,7 +241,7 @@ public final class ReaderView: NSView {
             let old = self.current
             self.previous = old
             self.current = slot
-            old.reset()
+            old.discardPages()
             self.next.reset()
             self.resetSlotFrames()
             self.orderSlots()
@@ -242,6 +249,13 @@ public final class ReaderView: NSView {
             self.prepareNeighbors()
             self.startCounting()
         }
+    }
+
+    private func renewCounterPage() {
+        countingTask?.cancel()
+        counterPage.removeFromSuperview()
+        counterPage = makePageView()
+        counterHolder.addSubview(counterPage)
     }
 
     public func setAppearance(_ a: ReaderAppearance, theme t: ReaderTheme) {

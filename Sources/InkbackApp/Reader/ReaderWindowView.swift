@@ -186,7 +186,7 @@ struct ReaderScreen: View {
                 }
         }
         .padding(.leading, 78)   // 讓出視窗左上角的紅黃綠按鈕
-        .padding(.trailing, 14)
+        .padding(.trailing, 46)  // 讓出右上角的書籤緞帶
         .padding(.top, 9)
         .frame(height: 50, alignment: .top)
         .opacity(session.chromeVisible ? 1 : 0)

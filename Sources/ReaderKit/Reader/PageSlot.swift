@@ -77,6 +77,13 @@ final class PageSlot: NSView {
         }
     }
 
+    /// 換了一本書：WKWebView 只認得第一次載入時允許的資料夾，要整個重做
+    func discardPages() {
+        reset()
+        pages.forEach { $0.removeFromSuperview() }
+        pages = []
+    }
+
     func matches(_ target: SlotTarget, per m: Int) -> Bool {
         guard isReady, let u = unit else { return false }
         switch target {

@@ -443,25 +443,29 @@ final class SelfTest {
         if checked < texts.paths.count / 2 { fail("\(tag)：只核對了 \(checked)／\(texts.paths.count) 章") }
 
         // 2. 搜尋：跳到中間那一筆
-        session.searchQuery = "君子"
+        let query = tag == "v" ? "君子" : "子曰"
+        session.searchQuery = query
         session.setPanel(.search)
-        _ = await waitUntil(8) { session.searchResult?.query == "君子" && !session.isSearching }
+        _ = await waitUntil(8) { session.searchResult?.query == query && !session.isSearching }
         try? await Task.sleep(nanoseconds: 600_000_000)
         await capture(w, "ui-20-search-\(tag)")
         session.setPanel(nil)
-        guard let hits = session.searchResult?.hits, hits.count > 4 else { fail("\(tag)：搜尋「君子」只有 \(session.searchResult?.hits.count ?? -1) 筆"); return }
+        guard let hits = session.searchResult?.hits, hits.count > 4 else { fail("\(tag)：搜尋「\(query)」只有 \(session.searchResult?.hits.count ?? -1) 筆"); return }
         let hit = hits[hits.count / 2]
         session.showHit(hit.id)
         _ = await waitUntil(8) { session.state?.shows(spine: hit.spine, offset: hit.start) == true && view.isIdle }
         try? await Task.sleep(nanoseconds: 700_000_000)
         if session.state?.shows(spine: hit.spine, offset: hit.start) != true { fail("\(tag)：沒有跳到搜尋結果") }
         await capture(w, "ui-21-hit-\(tag)")
-        log("- 搜尋「君子」：\(hits.count) 筆；畫得出標示：\(view.marksWork ? "可以" : "不行")")
+        log("- 搜尋「\(query)」：\(hits.count) 筆；畫得出標示：\(view.marksWork ? "可以" : "不行")")
         if !view.marksWork { fail("\(tag)：這台 Mac 的 WebKit 畫不出螢光筆") }
+        // 連按「下一筆」「上一筆」，中間不等
         session.nextHit()
         if session.findIndex != hit.id + 1 { fail("\(tag)：下一筆沒有前進") }
         session.previousHit()
         _ = await waitUntil(6) { session.state?.shows(spine: hit.spine, offset: hit.start) == true && view.isIdle }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if session.state?.shows(spine: hit.spine, offset: hit.start) != true { fail("\(tag)：下一筆再上一筆，沒有回到原處") }
         session.closeFind()
 
         // 3. 用滑鼠拖曳選字，跳出選單
@@ -584,7 +588,7 @@ final class SelfTest {
             let before = session.bookID, serial = session.readerView.stateSerial
             making.export(jobID)
             guard await waitUntil(60, { session.bookID != before }), await waitShown(session.readerView, after: serial, timeout: 20) else {
-                fail("對照：\(name)之後，閱讀視窗沒有換成新的書")
+                fail("對照：\(name)之後，閱讀視窗沒有換成新的書（\(session.bookID == before ? "還是舊的" : "換了但沒有顯示")，\(session.errorMessage ?? "沒有錯誤訊息")，\(making.jobs.first { $0.id == jobID }?.statusText ?? "")）")
                 return
             }
             try? await Task.sleep(nanoseconds: 800_000_000)
