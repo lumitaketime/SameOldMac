@@ -73,7 +73,7 @@ final class SelfTest {
             for f in failures { log("- ❌ \(f)") }
         }
         let report = lines.joined(separator: "\n") + "\n"
-        try? report.write(to: output.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
+        writeReport()
         let summary = failures.isEmpty ? "PASS" : "FAIL\n" + failures.joined(separator: "\n")
         try? summary.write(to: output.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
         print(report)
@@ -540,13 +540,14 @@ final class SelfTest {
         if let id = session.notes.highlights.first(where: { !$0.note.isEmpty })?.id, let h = session.notes.highlight(id) {
             var sel = pick(h.start, h.end)
             sel.markID = id
-            let menu = host(HStack(alignment: .top, spacing: 20) {
-                SelectionMenu(session: session, selection: sel) {}
-                SelectionMenu(session: session, selection: sel, editing: true) {}
-            }.padding(20), size: CGSize(width: 600, height: 300), title: "選單")
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            await capture(menu, "ui-26-menu-\(tag)")
-            menu.close()
+            for editing in [false, true] {
+                log("- 選單（\(editing ? "寫筆記" : "一般")）")
+                let menu = host(SelectionMenu(session: session, selection: sel, editing: editing) {}.padding(20),
+                                size: CGSize(width: 340, height: 300), title: "選單")
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await capture(menu, editing ? "ui-27-note-\(tag)" : "ui-26-menu-\(tag)")
+                menu.close()
+            }
         }
         log("")
     }
@@ -811,13 +812,19 @@ final class SelfTest {
         }
     }
 
+    /// 邊跑邊寫：萬一中途當掉，看得出停在哪裡
     private func log(_ s: String) {
         lines.append(s)
+        writeReport()
+    }
+
+    private func writeReport() {
+        try? (lines.joined(separator: "\n") + "\n").write(to: output.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
     }
 
     private func fail(_ s: String) {
         failures.append(s)
-        lines.append("- ❌ \(s)")
+        log("- ❌ \(s)")
     }
 }
 
