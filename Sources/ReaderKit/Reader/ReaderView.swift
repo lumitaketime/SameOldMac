@@ -14,12 +14,41 @@ public struct ReaderPageState: Equatable, Sendable {
     public var pagesInChapter: Int
     /// 這個畫面有幾頁（雙頁模式在章末可能只有 1 頁）
     public var pagesShown: Int
+    /// 這個畫面之後的第一個字，是全章第幾個字
+    public var endOffset: Int
+    /// Inkback 做的書：這個畫面開頭的段落在原書第幾頁
+    public var sourcePage: Int?
     /// 全書第幾頁（從 1 開始）；還在算頁數時是 nil
     public var globalPage: Int?
     public var totalPages: Int?
     public var position: BookPosition
     public var isAtStart: Bool
     public var isAtEnd: Bool
+
+    /// 這個畫面的文字是全章第幾個字到第幾個字；只有圖的頁也至少算一個字
+    public var offsets: Range<Int> { position.offset ..< max(endOffset, position.offset + 1) }
+    public func shows(spine s: Int, offset: Int) -> Bool { s == spine && offsets.contains(offset) }
+}
+
+/// 使用者選取的文字，或點到的螢光筆
+public struct ReaderSelection: Equatable, Sendable, Identifiable {
+    public var spine: Int
+    public var start: Int
+    public var end: Int
+    public var text: String
+    /// 點到的是哪一段螢光筆；nil 是新選取的文字
+    public var markID: String?
+    /// Inkback 做的書：這一段在原書第幾頁開始
+    public var sourcePage: Int?
+    /// 在 ReaderView 裡的位置，選單從這裡彈出來
+    public var rect: CGRect
+
+    public var id: String { "\(spine)-\(start)-\(end)-\(markID ?? "")" }
+
+    public init(spine: Int, start: Int, end: Int, text: String, markID: String?, sourcePage: Int?, rect: CGRect) {
+        (self.spine, self.start, self.end, self.text) = (spine, start, end, text)
+        (self.markID, self.sourcePage, self.rect) = (markID, sourcePage, rect)
+    }
 }
 
 @MainActor
@@ -30,6 +59,8 @@ public protocol ReaderViewDelegate: AnyObject {
     func readerView(_ view: ReaderView, didFail message: String)
     /// ⌘＋／⌘－：delta 是 +1 或 -1
     func readerView(_ view: ReaderView, changeFontSizeBy delta: Int)
+    /// 選取了文字，或點了螢光筆
+    func readerView(_ view: ReaderView, didSelect selection: ReaderSelection)
 }
 
 @MainActor
@@ -75,6 +106,14 @@ public final class ReaderView: NSView {
 
     private var counts: [Int: Int] = [:]
     private var layoutKey = 0
+
+    // 螢光筆、搜尋標示、書籤
+    private var marks: [Int: [PageMark]] = [:]
+    private var marksRevision = 0
+    private var bookmarks: [Int: [Int]] = [:]
+    /// 翻頁途中標記變了：翻完再重拍書頁圖
+    var needsRecapture = false
+    private(set) var ignoreTapsUntil: CFTimeInterval = 0
     private var countingTask: Task<Void, Never>?
     private var relayoutTask: Task<Void, Never>?
     private var pendingPosition: BookPosition?
@@ -165,6 +204,44 @@ public final class ReaderView: NSView {
         geometry = .zero
         needsLayout = true
         scheduleRelayout(force: true)
+    }
+
+    /// 書重新做過（改了錯字）：在背後排好新的內容再換到前面，停在同一個地方
+    public func reopen(book new: EPUBBook, root newRoot: URL, position: BookPosition) {
+        guard current.isReady, new.hasVerticalWriting == book?.hasVerticalWriting, new.pageProgression == book?.pageProgression,
+              new.spine.indices.contains(position.spine) else {
+            open(book: new, root: newRoot, position: position)
+            return
+        }
+        finishTurnImmediately()
+        relayoutTask?.cancel()
+        countingTask?.cancel()
+        book = new
+        root = newRoot
+        layoutKey += 1
+        counts = [:]
+        next.reset()
+        let key = layoutKey
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let slot = self.previous
+            let ok = await self.show(slot, target: .offset(spine: position.spine, offset: position.offset))
+            guard key == self.layoutKey else { return }
+            guard ok, slot === self.previous else {
+                self.open(book: new, root: newRoot, position: position)
+                return
+            }
+            let old = self.current
+            self.previous = old
+            self.current = slot
+            old.reset()
+            self.next.reset()
+            self.resetSlotFrames()
+            self.orderSlots()
+            self.reportPage()
+            self.prepareNeighbors()
+            self.startCounting()
+        }
     }
 
     public func setAppearance(_ a: ReaderAppearance, theme t: ReaderTheme) {
@@ -371,9 +448,16 @@ public final class ReaderView: NSView {
                     trail.setBlank(true)
                 }
             }
+            // 等的時候標記可能又變了：畫到最新的一版為止
+            while gen == slot.generation, let page = slot.pages.first(where: { !$0.isBlank && $0.info != nil && $0.marksRevision != self.marksRevision }) {
+                let before = self.marksRevision
+                await page.setMarks(self.marks[spine] ?? [], revision: before)
+                if page.marksRevision != before { break }
+            }
             guard gen == slot.generation else { return false }
             slot.unit = PageUnit(spine: spine, index: index, pageCount: info.count)
             slot.isReady = true
+            self.updateRibbon(slot)
             if self.effectiveStyle == .curl { self.captureTextures(slot) }
             return true
         }
@@ -519,6 +603,7 @@ public final class ReaderView: NSView {
         let f = u.pageCount > 0 ? Double(lead) / Double(u.pageCount) : 0
         let state = ReaderPageState(
             spine: u.spine, pageInChapter: lead, pagesInChapter: u.pageCount, pagesShown: shown,
+            endOffset: endOffset(current) ?? info.end, sourcePage: info.source,
             globalPage: g?.page, totalPages: g?.total,
             position: BookPosition(spine: u.spine, offset: info.offset, fraction: f),
             isAtStart: previousTarget(before: u) == nil, isAtEnd: nextTarget(after: u) == nil)
@@ -574,10 +659,120 @@ public final class ReaderView: NSView {
         for p in current.pages { await p.waitForPaint() }
     }
 
+    // MARK: - 螢光筆、搜尋標示、書籤
+
+    /// 換上新的筆記。find 是搜尋跳過去的那一筆，另外用橘色標示。
+    public func setNotes(_ notes: ReadingNotes, find: SearchHit?) {
+        var newMarks: [Int: [PageMark]] = [:]
+        for h in notes.highlights {
+            newMarks[h.spine, default: []].append(PageMark(id: h.id, start: h.start, end: h.end,
+                                                           name: ReaderCSS.markName(h.color, hasNote: !h.note.isEmpty)))
+        }
+        if let find { newMarks[find.spine, default: []].append(PageMark(id: "", start: find.start, end: find.end, name: ReaderCSS.findName)) }
+        let newBookmarks = Dictionary(grouping: notes.bookmarks, by: \.spine).mapValues { $0.map(\.offset) }
+        let marksChanged = newMarks != marks
+        guard marksChanged || newBookmarks != bookmarks else { return }
+        marks = newMarks
+        bookmarks = newBookmarks
+        if marksChanged { marksRevision += 1 }
+        for slot in [current, next, previous] where slot.isReady {
+            let gen = slot.generation, revision = marksRevision
+            let ribbonChanged = updateRibbon(slot)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if marksChanged {
+                    for page in slot.pages where !page.isBlank {
+                        await page.setMarks(self.marks[page.spine ?? -1] ?? [], revision: revision)
+                    }
+                }
+                guard gen == slot.generation, marksChanged || ribbonChanged else { return }
+                self.recapture(slot)
+            }
+        }
+    }
+
+    /// 書頁的樣子變了：仿真翻頁用的圖重拍。正在翻頁時等翻完。
+    func recapture(_ slot: PageSlot) {
+        guard slot.isReady, effectiveStyle == .curl else { return }
+        if phase != .idle { needsRecapture = true; return }
+        slot.forgetTextures()
+        captureTextures(slot)
+    }
+
+    private func endOffset(_ slot: PageSlot) -> Int? { slot.pages.last { !$0.isBlank && $0.info != nil }?.info?.end }
+
+    /// 這個畫面有書籤就在右邊那頁畫緞帶。回傳有沒有變。
+    @discardableResult
+    private func updateRibbon(_ slot: PageSlot) -> Bool {
+        guard let u = slot.unit, let start = slot.pages.first?.info?.offset else { return false }
+        let range = start ..< max(endOffset(slot) ?? start, start + 1)
+        let has = (bookmarks[u.spine] ?? []).contains { range.contains($0) }
+        let rightmost = slot.pages.count == 2 && spineOnLeft ? 1 : 0
+        var changed = false
+        for (i, page) in slot.pages.enumerated() where page.hasRibbon != (has && i == rightmost) {
+            page.hasRibbon = has && i == rightmost
+            changed = true
+        }
+        return changed
+    }
+
+    /// 這一點是不是在書頁的文字區裡（那裡的滑鼠交給書頁，用來選字）
+    func isOverText(_ p: CGPoint) -> Bool {
+        current.pages.contains { page in
+            !page.isBlank && page.textRect.offsetBy(dx: page.frame.minX, dy: page.frame.minY).contains(p)
+        }
+    }
+
+    /// 選單剛關掉：關選單的那一下點擊，不要又翻了頁
+    public func ignoreTapsBriefly() { ignoreTapsUntil = CACurrentMediaTime() + 0.4 }
+
+    /// 系統的「查詢」小視窗。rect 是文字在這個 view 裡的外框。
+    public func lookUp(_ text: String, at rect: CGRect) {
+        let word = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 16)])
+        showDefinition(for: word, at: CGPoint(x: rect.minX, y: min(rect.maxY, rect.minY + 20)))
+    }
+
+    public func clearSelection() {
+        let pages = current.pages
+        Task { @MainActor in
+            for p in pages { await p.clearSelection() }
+        }
+    }
+
+    /// 自動測試用：在目前的畫面選取一段文字；回傳選到的字
+    public func select(_ start: Int, _ end: Int) async -> String? {
+        for p in current.pages where !p.isBlank {
+            if let i = p.info, i.offset <= start, start < i.end { return await p.select(start, end) }
+        }
+        return nil
+    }
+
+    /// 自動測試用：一段文字在這個 view 裡的外框
+    public func box(_ start: Int, _ end: Int) async -> CGRect? {
+        for p in current.pages where !p.isBlank {
+            if let i = p.info, i.offset <= start, start < i.end, let b = await p.box(start, end) { return convert(b, from: p) }
+        }
+        return nil
+    }
+
+    /// 自動測試用：這台 Mac 的 WebKit 能不能畫螢光筆
+    public var marksWork: Bool { current.pages.allSatisfy { $0.isBlank || $0.marksWork } }
+
+    /// 自動測試用：目前的畫面有沒有書籤緞帶
+    public var showsRibbon: Bool { current.pages.contains { $0.hasRibbon } }
+
     // MARK: - 點擊與連結
 
     func handleScriptMessage(_ message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        if type == "selection" || type == "mark" {
+            guard phase == .idle, let s = PageSelection(body),
+                  let page = current.pages.first(where: { $0.webView === message.webView }), let spine = page.spine else { return }
+            let r = s.rect.offsetBy(dx: page.webView.frame.minX, dy: page.webView.frame.minY)
+            delegate?.readerView(self, didSelect: ReaderSelection(spine: spine, start: s.start, end: s.end, text: s.text, markID: s.markID,
+                                                                  sourcePage: s.sourcePage, rect: convert(r, from: page)))
+            return
+        }
         if type == "tap", let x = body["x"] as? Double, let y = body["y"] as? Double {
             for slot in [current] {
                 for page in slot.pages where page.webView === message.webView {
@@ -612,9 +807,7 @@ public final class ReaderView: NSView {
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         for slot in [current, next, previous] {
-            slot.textureTask?.cancel()
-            slot.textureTask = nil
-            slot.textures = []
+            slot.forgetTextures()
             if slot.isReady, effectiveStyle == .curl { captureTextures(slot) }
         }
     }
@@ -645,6 +838,7 @@ public final class ReaderView: NSView {
 
 extension ReaderView: BookPageViewDelegate {
     func pageView(_ view: BookPageView, didTapAt point: CGPoint) {
+        guard CACurrentMediaTime() > ignoreTapsUntil else { return }
         let p = convert(point, from: view)
         if edgeOverlay.isInHotZone(p) {
             edgeClick(at: p)

@@ -40,7 +40,7 @@ struct LibraryView: View {
                 .toolbar { toolbar }
                 .searchable(text: $query, placement: .toolbar, prompt: "搜尋書名或作者")
         }
-        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes + [.pdf], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes + [.pdf, .folder], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
                 Task { await add(urls) }
             }
@@ -60,7 +60,7 @@ struct LibraryView: View {
             }
             Button("取消", role: .cancel) { removing = nil }
         } message: {
-            Text("書檔與閱讀進度會一起刪除。")
+            Text("書檔與閱讀進度會一起刪除。書籤、螢光筆和筆記會留著，再加入同一本書就會回來。")
         }
         .sheet(isPresented: $turnSettingsShown) {
             TurnSettingsSheet()
@@ -68,6 +68,9 @@ struct LibraryView: View {
         }
         .sheet(item: Binding(get: { making.drafts.first }, set: { _ in })) { draft in
             MakeSheet(draft: draft).environment(AIStore.shared)
+        }
+        .sheet(item: Binding(get: { making.batch }, set: { if $0 == nil { making.batch = nil } })) { batch in
+            BatchSheet(batch: batch).environment(AIStore.shared)
         }
         .onChange(of: making.jobs.count) { old, new in
             if new > old { filter = .making }
@@ -99,7 +102,7 @@ struct LibraryView: View {
             Button { importerShown = true } label: {
                 Label("加入書", systemImage: "plus")
             }
-            .help("加入 EPUB 或掃描 PDF（也可以直接把檔案拖進視窗）")
+            .help("加入 EPUB、掃描 PDF 或整個資料夾（也可以直接拖進視窗）")
         }
     }
 
@@ -111,7 +114,7 @@ struct LibraryView: View {
                 if filter == .making {
                     if making.jobs.isEmpty {
                         emptyState(symbol: "doc.viewfinder", title: "把掃描的 PDF 拖進來",
-                                   detail: "Inkback 會辨識書頁上的文字，做成 EPUB 和 TXT，完成後自動放上書架。")
+                                   detail: "Inkback 會辨識書頁上的文字，做成 EPUB 和 TXT，完成後自動放上書架。一次拖好幾份或整個資料夾也可以。")
                     } else {
                         MakingView()
                     }
@@ -151,12 +154,12 @@ struct LibraryView: View {
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
-                    .overlay(Text("放開來加入（EPUB 或 PDF）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
+                    .overlay(Text("放開來加入（EPUB、PDF 或整個資料夾）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
                     .padding(16)
                     .allowsHitTesting(false)
             }
-            if library.isImporting {
-                ProgressView("正在加入…")
+            if library.isImporting || making.reading != nil {
+                ProgressView(making.reading.map { "正在讀取 PDF…（\($0.done + 1)／\($0.total)）" } ?? "正在加入…")
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }

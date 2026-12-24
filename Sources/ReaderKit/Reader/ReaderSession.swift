@@ -2,13 +2,16 @@ import AppKit
 import Observation
 import InkbackCore
 
+/// 閱讀視窗的側邊面板
+public enum ReaderPanel: Sendable { case toc, notes, search }
+
 /// 一個閱讀視窗的狀態，給 SwiftUI 介面用：書、外觀、頁碼、工具列顯示與否。
 @MainActor
 @Observable
 public final class ReaderSession {
-    public let bookID: String
-    public let epubURL: URL
-    public let cacheURL: URL
+    public private(set) var bookID: String
+    public private(set) var epubURL: URL
+    public private(set) var cacheURL: URL
     public let readerView: ReaderView
 
     public private(set) var book: EPUBBook?
@@ -18,22 +21,38 @@ public final class ReaderSession {
     public private(set) var appearance: ReaderAppearance
     public private(set) var systemIsDark = false
     public private(set) var chromeVisible = true
-    public private(set) var tocVisible = false
+    /// 打開中的側邊面板：目錄、筆記或搜尋
+    public private(set) var panel: ReaderPanel?
+    /// 書籤、螢光筆、筆記
+    public private(set) var notes = ReadingNotes()
+    /// 剛選取的文字，或點到的螢光筆；有值時跳出選單
+    public private(set) var selection: ReaderSelection?
+    public private(set) var searchResult: SearchResult?
+    public private(set) var isSearching = false
+    /// 跳到第幾筆搜尋結果；nil 是沒有在逐筆看
+    public private(set) var findIndex: Int?
+    /// 按「搜尋」帶進搜尋欄的字
+    public var searchQuery = ""
     public private(set) var pointerNearBottom = false
     /// Aa 彈出視窗打開時，工具列不要自己藏起來
     public private(set) var chromeLocked = false
 
     @ObservationIgnored public var onPositionChange: ((BookPosition, Double) -> Void)?
     @ObservationIgnored public var onAppearanceChange: ((ReaderAppearance) -> Void)?
+    @ObservationIgnored public var onNotesChange: ((ReadingNotes) -> Void)?
+    /// 全書的文字，搜尋和筆記用
+    @ObservationIgnored public private(set) var texts: BookTexts?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private let initialPosition: BookPosition?
 
-    public init(bookID: String, epubURL: URL, cacheURL: URL, position: BookPosition?,
+    public init(bookID: String, epubURL: URL, cacheURL: URL, position: BookPosition?, notes: ReadingNotes = ReadingNotes(),
                 appearance: ReaderAppearance, turnSettings: PageTurnSettings) {
         self.bookID = bookID
         self.epubURL = epubURL
         self.cacheURL = cacheURL
         self.initialPosition = position
+        self.notes = notes
         self.appearance = appearance
         let view = ReaderView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         view.turnSettings = turnSettings
@@ -53,12 +72,35 @@ public final class ReaderSession {
                 return try EPUBParser.parse(DirectorySource(root: cache))
             }.value
             self.book = book
+            texts = BookTexts(book: book, root: cache)
+            readerView.setNotes(notes, find: nil)
             readerView.setAppearance(appearance, theme: theme)
             readerView.open(book: book, root: cache, position: initialPosition)
             showChrome(autoHide: true)
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
+        }
+    }
+
+    /// 這本書重新做過（改了錯字）：換到新的檔案，停在同一個地方。position 與 notes 已經換算到新的內容。
+    public func replace(bookID: String, epubURL: URL, cacheURL: URL, position: BookPosition?, notes: ReadingNotes) async {
+        (self.bookID, self.epubURL, self.cacheURL) = (bookID, epubURL, cacheURL)
+        do {
+            let book = try await Task.detached(priority: .userInitiated) { () throws -> EPUBBook in
+                try BookFiles.extract(epub: epubURL, to: cacheURL)
+                return try EPUBParser.parse(DirectorySource(root: cacheURL))
+            }.value
+            guard self.bookID == bookID else { return }
+            self.book = book
+            self.notes = notes
+            texts = BookTexts(book: book, root: cacheURL)
+            closeFind()
+            searchResult = nil
+            readerView.setNotes(notes, find: nil)
+            readerView.reopen(book: book, root: cacheURL, position: position ?? state?.position ?? BookPosition(spine: 0, offset: 0, fraction: 0))
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -72,8 +114,9 @@ public final class ReaderSession {
     public var totalPages: Int? { state?.totalPages }
 
     /// 目前所在的目錄項目：章節在目前這章之前（含）的最後一項；同一章有好幾項時取第一項
-    public var currentTOCEntry: TOCEntry? {
-        guard let spine = state?.spine else { return nil }
+    public var currentTOCEntry: TOCEntry? { state.flatMap { tocEntry(spine: $0.spine) } }
+
+    private func tocEntry(spine: Int) -> TOCEntry? {
         var best: TOCEntry?
         for e in toc {
             guard let s = e.spineIndex, s <= spine else { continue }
@@ -83,6 +126,8 @@ public final class ReaderSession {
     }
 
     public var chapterTitle: String { currentTOCEntry?.title ?? "" }
+    public func chapterTitle(spine: Int) -> String { tocEntry(spine: spine)?.title ?? "" }
+    public var tocVisible: Bool { panel == .toc }
 
     public var pageLabel: String {
         guard let s = state else { return "" }
@@ -138,13 +183,15 @@ public final class ReaderSession {
         readerView.turnSettings = s
     }
 
-    public func setTOCVisible(_ visible: Bool) {
-        tocVisible = visible
-        readerView.keyboardEnabled = !visible
-        if visible { showChrome(autoHide: false) } else { showChrome(autoHide: true) }
+    /// 打開或關掉側邊面板。面板打開時方向鍵和捲動交給面板。
+    public func setPanel(_ p: ReaderPanel?) {
+        panel = p
+        selection = nil
+        readerView.keyboardEnabled = p == nil
+        showChrome(autoHide: p == nil)
     }
 
-    public func toggleTOC() { setTOCVisible(!tocVisible) }
+    public func toggle(_ p: ReaderPanel) { setPanel(panel == p ? nil : p) }
 
     public func showChrome(autoHide: Bool) {
         if !chromeVisible {
@@ -161,7 +208,7 @@ public final class ReaderSession {
     }
 
     public func hideChrome() {
-        guard !chromeLocked, !tocVisible, chromeVisible else { return }
+        guard !chromeLocked, panel == nil, chromeVisible else { return }
         chromeVisible = false
         if pointerNearBottom { pointerNearBottom = false }
         readerView.setWindowButtonsVisible(false)
@@ -174,10 +221,169 @@ public final class ReaderSession {
     }
 }
 
+// MARK: - 書籤、螢光筆、筆記
+
+extension ReaderSession {
+    private func changeNotes(_ body: (inout ReadingNotes) -> Void) {
+        var n = notes
+        body(&n)
+        guard n != notes else { return }
+        notes = n
+        redrawMarks()
+        onNotesChange?(n)
+    }
+
+    private func redrawMarks() { readerView.setNotes(notes, find: currentHit) }
+
+    /// 這個畫面上的書籤
+    private var bookmarksHere: [ReadingBookmark] {
+        guard let s = state else { return [] }
+        return notes.bookmarks(spine: s.spine, s.offsets)
+    }
+
+    public var isBookmarked: Bool { !bookmarksHere.isEmpty }
+
+    /// 加上書籤；這個畫面已經有就拿掉
+    public func toggleBookmark() {
+        guard let s = state else { return }
+        let here = bookmarksHere
+        if !here.isEmpty {
+            changeNotes { $0.removeBookmarks(Set(here.map(\.id))) }
+            return
+        }
+        let offset = s.position.offset
+        let excerpt = texts?.chapter(s.spine)?.excerpt(from: offset) ?? ""
+        changeNotes { $0.add(ReadingBookmark(spine: s.spine, offset: offset, excerpt: excerpt, chapter: chapterTitle(spine: s.spine))) }
+    }
+
+    public func removeBookmark(_ id: String) { changeNotes { $0.removeBookmarks([id]) } }
+
+    /// 畫上（或換）顏色。回傳那一段螢光筆的 id。
+    @discardableResult
+    public func highlight(_ s: ReaderSelection, _ color: MarkColor) -> String? {
+        if let id = s.markID {
+            changeNotes { $0.setColor(color, id) }
+            return id
+        }
+        var id: String?
+        let chapter = texts?.chapter(s.spine), title = chapterTitle(spine: s.spine)
+        changeNotes { n in
+            id = n.highlight(spine: s.spine, start: s.start, end: s.end, color: color, chapter: title) { a, b in
+                let t = chapter?.text(a, b) ?? ""
+                return t.isEmpty ? s.text : t
+            }?.id
+        }
+        return id
+    }
+
+    public func setNote(_ text: String, _ id: String) { changeNotes { $0.setNote(text, id) } }
+    public func removeHighlight(_ id: String) { changeNotes { $0.removeHighlight(id) } }
+
+    /// 選單裡選好了要做什麼：關掉選單，取消選取
+    public func endSelection() {
+        selection = nil
+        readerView.clearSelection()
+    }
+
+    /// 點了別的地方，選單自己關掉
+    public func selectionMenuClosed() {
+        guard selection != nil else { return }
+        selection = nil
+        readerView.ignoreTapsBriefly()
+    }
+
+    /// 選取的文字，不含注音
+    public func text(of s: ReaderSelection) -> String {
+        let t = texts?.chapter(s.spine)?.text(s.start, s.end) ?? ""
+        return t.isEmpty ? s.text : t
+    }
+
+    /// 拷貝用：段落之間換行
+    public func copyText(of s: ReaderSelection) -> String {
+        let t = texts?.chapter(s.spine)?.text(s.start, s.end, lineBreaks: true) ?? ""
+        return t.isEmpty ? s.text : t
+    }
+
+    public func lookUp(_ s: ReaderSelection) { readerView.lookUp(text(of: s), at: s.rect) }
+
+    /// 跳到某個位置；已經在畫面上就不動
+    public func go(spine: Int, offset: Int) {
+        if state?.shows(spine: spine, offset: offset) == true { return }
+        readerView.go(to: BookPosition(spine: spine, offset: offset, fraction: 0))
+    }
+
+    /// 選取的文字在書裡的前後文，用來找回原書的那一行
+    public func passage(_ s: ReaderSelection) -> BookPassage {
+        let c = texts?.chapter(s.spine)
+        return BookPassage(before: c?.text(max(0, s.start - 40), s.start) ?? "", text: c?.text(s.start, s.end) ?? s.text,
+                           after: c?.text(s.end, s.end + 40) ?? "", page: s.sourcePage)
+    }
+
+    /// 沒有選取文字時：這個畫面開頭的幾個字
+    public var currentPassage: BookPassage? {
+        guard let s = state, let c = texts?.chapter(s.spine) else { return nil }
+        let o = s.position.offset
+        return BookPassage(before: c.text(max(0, o - 40), o), text: c.text(o, o + 8), after: c.text(o + 8, o + 40), page: s.sourcePage)
+    }
+}
+
+// MARK: - 搜尋
+
+extension ReaderSession {
+    /// 搜尋全書；打字時一直呼叫，舊的會自動取消
+    public func search(_ query: String) {
+        searchTask?.cancel()
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let texts else {
+            isSearching = false
+            searchResult = nil
+            closeFind()
+            return
+        }
+        guard query != searchResult?.query else { isSearching = false; return }
+        isSearching = true
+        searchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            let work = Task.detached(priority: .userInitiated) { texts.search(query, isCancelled: { Task.isCancelled }) }
+            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            self.closeFind()
+            self.searchResult = result
+            self.isSearching = false
+        }
+    }
+
+    public var currentHit: SearchHit? {
+        guard let i = findIndex, let hits = searchResult?.hits, hits.indices.contains(i) else { return nil }
+        return hits[i]
+    }
+
+    /// 跳到第幾筆，並把那幾個字標出來
+    public func showHit(_ i: Int) {
+        guard let hits = searchResult?.hits, !hits.isEmpty else { return }
+        let index = (i % hits.count + hits.count) % hits.count
+        findIndex = index
+        redrawMarks()
+        go(spine: hits[index].spine, offset: hits[index].start)
+    }
+
+    public func nextHit() { showHit((findIndex ?? -1) + 1) }
+    public func previousHit() { showHit((findIndex ?? 0) - 1) }
+
+    /// 不再逐筆看：拿掉標示
+    public func closeFind() {
+        guard findIndex != nil else { return }
+        findIndex = nil
+        redrawMarks()
+    }
+}
+
 extension ReaderSession: ReaderViewDelegate {
     public func readerView(_ view: ReaderView, didShow state: ReaderPageState) {
         self.state = state
         isLoading = false
+        // 翻到別頁了：選單不留在原地
+        if let s = selection, !state.shows(spine: s.spine, offset: s.start) { selection = nil }
         guard let book else { return }
         let progress = state.isAtEnd ? 1 : book.progress(spine: state.position.spine, fraction: state.position.fraction)
         onPositionChange?(state.position, progress)
@@ -196,6 +402,11 @@ extension ReaderSession: ReaderViewDelegate {
 
     public func readerView(_ view: ReaderView, changeFontSizeBy delta: Int) {
         if delta > 0 { biggerFont() } else { smallerFont() }
+    }
+
+    public func readerView(_ view: ReaderView, didSelect selection: ReaderSelection) {
+        guard panel == nil else { return }
+        self.selection = selection
     }
 
     public func readerView(_ view: ReaderView, didFail message: String) {

@@ -11,6 +11,24 @@ struct MakeDraft: Identifiable {
     var preview: NSImage?
 }
 
+/// 一次拖進好幾份 PDF（或一個資料夾）：列成一張表，共用的選項設定一次
+struct MakeBatch: Identifiable {
+    struct Item: Identifiable {
+        var draft: MakeDraft
+        var included: Bool
+        /// 同一份 PDF 已經做過，或正在製書中
+        var known: Bool
+        var id: UUID { draft.id }
+    }
+    let id = UUID()
+    var items: [Item]
+    var direction = MakeOptions.Direction.auto
+    var layout = MakeOptions.Direction.auto
+    var ai: AIPlan?
+
+    var chosen: [Item] { items.filter(\.included) }
+}
+
 /// 製書中的一本書
 struct MakeJob: Identifiable {
     enum Phase: Equatable { case waiting, recognizing, reviewing, exporting, paused, failed, done }
@@ -63,10 +81,15 @@ final class MakingStore {
 
     private(set) var jobs: [MakeJob] = []
     var drafts: [MakeDraft] = []
+    var batch: MakeBatch?
+    /// 正在讀取拖進來的 PDF：讀了幾份、共幾份
+    private(set) var reading: (done: Int, total: Int)?
     @ObservationIgnored private var maker: BookMaker?
     @ObservationIgnored private var reviewer: AIReviewer?
-    /// 只重新輸出，不再問 AI（換版式、校對完更新書）
-    @ObservationIgnored private var exportOnly: Set<String> = []
+    /// 只重新輸出的書（換版式、校對完更新書），不必排隊
+    @ObservationIgnored private var exporting: Set<String> = []
+    /// 還在輸出時又改了字：做完再輸出一次
+    @ObservationIgnored private var exportAgain: Set<String> = []
     /// 自動測試用的假 AI
     @ObservationIgnored var serviceForTesting: ((AIChoice) -> AIService)?
     @ObservationIgnored private var runningID: String?
@@ -76,6 +99,11 @@ final class MakingStore {
 
     private var root: URL { LibraryStore.shared.paths.projects }
     var activeCount: Int { jobs.filter { $0.phase != .done }.count }
+    var paused: [MakeJob] { jobs.filter { $0.phase == .paused } }
+    var stoppable: [MakeJob] { jobs.filter { [.waiting, .recognizing, .reviewing].contains($0.phase) } }
+
+    /// 書架上的這本書是哪一次製書做出來的；不是 Inkback 做的是 nil
+    func job(forBook id: String) -> MakeJob? { jobs.first { $0.info.bookID == id } }
 
     private init() { load() }
 
@@ -107,15 +135,18 @@ final class MakingStore {
 
     // MARK: - 加入
 
-    /// 拖進來的 PDF：先跳出確認視窗
+    /// 拖進來的 PDF：先跳出確認視窗；一次好幾份就列成一張表
     func propose(_ urls: [URL]) async {
-        var errors: [String] = []
-        for url in urls {
+        var errors: [String] = [], found: [MakeDraft] = []
+        let many = urls.count > 1
+        defer { reading = nil }
+        for (i, url) in urls.enumerated() {
+            if many { reading = (i, urls.count) }
             do {
                 let (count, title, author, jpeg) = try await Task.detached(priority: .userInitiated) { () -> (Int, String?, String?, Data?) in
                     let pages = try PDFPages(url: url)
                     let info = pages.documentInfo
-                    return (pages.pageCount, info.title, info.author, pages.jpeg(page: 1, rect: [0, 0, 1, 1], maxDimension: 700))
+                    return (pages.pageCount, info.title, info.author, many ? nil : pages.jpeg(page: 1, rect: [0, 0, 1, 1], maxDimension: 700))
                 }.value
                 let fileName = url.deletingPathExtension().lastPathComponent
                 // 掃描軟體常把檔名或「untitled」寫進 PDF 的書名，檔名通常比較準
@@ -124,12 +155,33 @@ final class MakingStore {
                 let ai = AIStore.shared.settings.plan
                 draft.options.ai = ai.isEmpty ? nil : ai
                 draft.preview = jpeg.flatMap(NSImage.init(data:))
-                drafts.append(draft)
+                found.append(draft)
             } catch {
                 errors.append("「\(url.lastPathComponent)」：\(error.localizedDescription)")
             }
         }
+        if found.count > 1 {
+            batch = MakeBatch(items: found.map { d in
+                let known = jobs.contains { $0.info.sourceName == d.url.lastPathComponent && $0.info.pageCount == d.pageCount }
+                return MakeBatch.Item(draft: d, included: !known, known: known)
+            }, ai: found[0].options.ai)
+        } else {
+            drafts += found
+        }
         if !errors.isEmpty { LibraryStore.shared.alertMessage = "下列檔案無法轉換：\n\n" + errors.joined(separator: "\n") }
+    }
+
+    /// 整批排隊
+    func start(_ b: MakeBatch) async {
+        batch = nil
+        for item in b.chosen {
+            var d = item.draft
+            d.options.title = d.options.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if d.options.title.isEmpty { d.options.title = d.url.deletingPathExtension().lastPathComponent }
+            d.options.author = d.options.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            (d.options.direction, d.options.layout, d.options.ai) = (b.direction, b.layout, b.ai)
+            await start(d)
+        }
     }
 
     func start(_ draft: MakeDraft) async {
@@ -161,6 +213,16 @@ final class MakingStore {
         runNext()
     }
 
+    func resumeAll() {
+        for job in paused { update(job.id) { $0.phase = .waiting; $0.info.message = nil } }
+        runNext()
+    }
+
+    /// 還在排隊的先停，才不會停了一本又開始下一本
+    func stopAll() {
+        for job in stoppable.sorted(by: { $0.phase == .waiting && $1.phase != .waiting }) { stop(job.id) }
+    }
+
     /// 用 AI 核對做好的書
     func review(_ id: String, _ plan: AIPlan, redo: Bool) {
         guard let job = jobs.first(where: { $0.id == id }), !job.isActive else { return }
@@ -172,10 +234,14 @@ final class MakingStore {
         resume(id)
     }
 
-    /// 用現有的結果重新做成書，不再問 AI
+    /// 用現有的結果重新做成書，不再問 AI。不必等別本書。
     func export(_ id: String) {
-        exportOnly.insert(id)
-        resume(id)
+        // 正在做的：做完再輸出一次，才不會漏掉剛改的字
+        if runningID == id || exporting.contains(id) { exportAgain.insert(id); return }
+        update(id) { $0.phase = .exporting; $0.stage = nil; $0.info.message = nil }
+        guard let info = jobs.first(where: { $0.id == id })?.info else { return }
+        exporting.insert(id)
+        Task { await runExport(info) }
     }
 
     /// 拿掉 AI 自動改的字（使用者自己採用的保留）
@@ -201,6 +267,8 @@ final class MakingStore {
             removedWhileRunning.insert(id)
             maker?.cancel()
             reviewer?.cancel()
+        } else if exporting.contains(id) {
+            removedWhileRunning.insert(id)
         } else {
             try? FileManager.default.removeItem(at: project(id).root)
         }
@@ -267,23 +335,8 @@ final class MakingStore {
                 return i
             }.value
             // 沒有 AI、AI 沒做完，都還是會做成書
-            if exportOnly.remove(id) == nil { info.aiProblem = try await review(info, pages) }
-            update(id) { $0.phase = .exporting; $0.stage = nil }
-            let ready = info
-            let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
-                try maker.export(info: ready)
-                return try Data(contentsOf: p.epub)
-            }.value
-            if !removedWhileRunning.contains(id) {
-                let old = info.bookID
-                info.bookID = try await LibraryStore.shared.addMadeBook(data, name: info.options.title, replacing: old)
-                info.status = .done
-                info.finished = Date()
-                let made = info
-                info.aiMessage = await Task.detached { p.aiMessage(made) }.value
-                info.message = nil
-            }
-            update(id) { $0.phase = .done; $0.total = ready.pages?.count ?? 0; $0.done = $0.total }
+            info.aiProblem = try await review(info, pages)
+            try await publish(&info, maker)
         } catch MakeError.cancelled {
             info.status = .paused
             update(id) { $0.phase = .paused }
@@ -295,15 +348,58 @@ final class MakingStore {
         ProcessInfo.processInfo.endActivity(activity)
         maker = nil
         reviewer = nil
-        exportOnly.remove(id)
         runningID = nil
-        if removedWhileRunning.remove(id) != nil {
-            try? FileManager.default.removeItem(at: p.root)
-        } else {
-            try? p.saveInfo(info)
-            update(id) { $0.info = info }
-        }
+        finish(info)
         runNext()
+    }
+
+    private func runExport(_ start: MakeProject.Info) async {
+        let id = start.id, p = project(id)
+        var info = start
+        do {
+            let maker = try await Task.detached(priority: .userInitiated) {
+                BookMaker(project: p, source: try PDFPages(url: p.source), recognizer: VisionRecognizer())
+            }.value
+            try await publish(&info, maker)
+        } catch {
+            info.status = .failed
+            info.message = "產生 EPUB 失敗：\(error.localizedDescription)"
+            update(id) { $0.phase = .failed }
+        }
+        exporting.remove(id)
+        finish(info)
+    }
+
+    /// 產生 EPUB，放上書架
+    private func publish(_ info: inout MakeProject.Info, _ maker: BookMaker) async throws {
+        let id = info.id, p = project(id)
+        update(id) { $0.phase = .exporting; $0.stage = nil }
+        let ready = info
+        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            try maker.export(info: ready)
+            return try Data(contentsOf: p.epub)
+        }.value
+        guard !removedWhileRunning.contains(id) else { return }
+        let book = try await LibraryStore.shared.addMadeBook(data, name: info.options.title, replacing: info.bookID)
+        update(id) { $0.info.bookID = book }
+        info.bookID = book
+        info.status = .done
+        info.finished = Date()
+        info.message = nil
+        let made = info
+        info.aiMessage = await Task.detached { p.aiMessage(made) }.value
+        update(id) { $0.phase = .done; $0.total = ready.pages?.count ?? 0; $0.done = $0.total }
+    }
+
+    private func finish(_ info: MakeProject.Info) {
+        let id = info.id, again = exportAgain.remove(id) != nil
+        if removedWhileRunning.remove(id) != nil {
+            try? FileManager.default.removeItem(at: project(id).root)
+            return
+        }
+        try? project(id).saveInfo(info)
+        update(id) { $0.info = info }
+        if again, info.status == .done { export(id) }
     }
 
     /// 依序做看圖核對與糾錯。回傳沒做完的原因；按了停止會丟出 cancelled。

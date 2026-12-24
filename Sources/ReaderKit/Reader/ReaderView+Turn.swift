@@ -135,6 +135,10 @@ extension ReaderView {
         }
         // 書頁已經換好（同一個畫面更新裡生效），畫布才拿掉，不會閃
         curlOverlay?.hide()
+        if needsRecapture {
+            needsRecapture = false
+            for slot in [current, next, previous] { recapture(slot) }
+        }
         if runQueue {
             runQueuedTurn()
         } else if !queuedTurns.isEmpty {

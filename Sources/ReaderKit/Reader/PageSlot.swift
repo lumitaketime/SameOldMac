@@ -49,6 +49,8 @@ final class PageSlot: NSView {
     /// 仿真翻頁用的書頁圖，和 pages 同順序；還沒拍好時是空的
     var textures: [MTLTexture] = []
     var textureTask: Task<Bool, Never>?
+    /// 每重拍一次就加一；舊的那一次拍完了也不算
+    private(set) var textureSerial = 0
     /// 已經是書的開頭或結尾，沒有內容
     var isEmptyEnd = false
     let name: String
@@ -88,12 +90,18 @@ final class PageSlot: NSView {
         generation += 1
         task?.cancel()
         task = nil
-        textureTask?.cancel()
-        textureTask = nil
-        textures = []
+        forgetTextures()
         unit = nil
         isReady = false
         isEmptyEnd = false
+    }
+
+    /// 書頁的樣子變了（畫了螢光筆、換了螢幕）：書頁圖要重拍
+    func forgetTextures() {
+        textureSerial += 1
+        textureTask?.cancel()
+        textureTask = nil
+        textures = []
     }
 
     /// 等這個位置準備好；最多等 timeout 秒

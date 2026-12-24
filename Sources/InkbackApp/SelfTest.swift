@@ -60,6 +60,9 @@ final class SelfTest {
         }
 
         await runInterface(books: books)
+        for vertical in [false, true] {
+            if let book = books.first(where: { $0.vertical == vertical }) { await runNotes(book, vertical ? "v" : "h") }
+        }
         await runMaking()
 
         log("")
@@ -262,7 +265,7 @@ final class SelfTest {
         let session = ReaderSession(bookID: book.id, epubURL: library.paths.epub(book.id),
                                     cacheURL: library.paths.cache(book.id), position: nil,
                                     appearance: a, turnSettings: slow)
-        let w = host(ReaderScreen(session: session).environment(library).environment(system),
+        let w = host(ReaderScreen(session: session).environment(library).environment(MakingStore.shared).environment(system),
                      size: CGSize(width: 1000, height: 640), title: book.title)
         session.setAppearance(a)
         await session.open()
@@ -287,10 +290,10 @@ final class SelfTest {
             if !(await waitShown(view, after: serial, timeout: 12)) { fail("介面測試：仿真翻頁沒有翻完（\(name)）") }
         }
 
-        session.setTOCVisible(true)
+        session.setPanel(.toc)
         try? await Task.sleep(nanoseconds: 800_000_000)
         await capture(w, "ui-5-toc")
-        session.setTOCVisible(false)
+        session.setPanel(nil)
 
         let panel = host(AppearancePanel(session: session).environment(library).environment(system),
                          size: CGSize(width: 340, height: 620), title: "Aa")
@@ -358,7 +361,7 @@ final class SelfTest {
         guard let id = making.jobs.first?.info.bookID, let book = library.book(id) else { fail("製書測試：重新輸出之後，書架上找不到書"); return }
         let session = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id), position: nil,
                                     appearance: ReaderAppearance(), turnSettings: PageTurnSettings())
-        let w = host(ReaderScreen(session: session).environment(library).environment(SystemAppearance.shared),
+        let w = host(ReaderScreen(session: session).environment(library).environment(MakingStore.shared).environment(SystemAppearance.shared),
                      size: CGSize(width: 1000, height: 640), title: book.title)
         await session.open()
         if await waitShown(session.readerView, after: 0, timeout: 25) {
@@ -372,7 +375,292 @@ final class SelfTest {
             fail("製書測試：做好的書打不開")
         }
         w.close()
+        await runCompare(job.id, id)
+        await runBatch(pdf: pdf)
         log("")
+    }
+
+    // MARK: - 書籤、螢光筆、筆記、搜尋
+
+    private func openReader(_ book: BookRecord, size: CGSize, layout: LayoutMode) async -> (ReaderSession, NSWindow)? {
+        let library = LibraryStore.shared
+        var a = ReaderAppearance()
+        a.layout = layout
+        a.autoNight = false
+        a.theme = .white
+        library.setAppearance(a)
+        let session = ReaderSession(bookID: book.id, epubURL: library.paths.epub(book.id), cacheURL: library.paths.cache(book.id), position: nil,
+                                    notes: library.notes(book.id), appearance: a, turnSettings: PageTurnSettings())
+        session.onPositionChange = { [weak session] p, x in
+            if let session { LibraryStore.shared.updatePosition(session.bookID, position: p, progress: x) }
+        }
+        session.onNotesChange = { [weak session] n in
+            if let session { LibraryStore.shared.saveNotes(n, for: session.bookID) }
+        }
+        let w = host(ReaderScreen(session: session).environment(library).environment(MakingStore.shared).environment(SystemAppearance.shared),
+                     size: size, title: book.title)
+        await session.open()
+        guard await waitShown(session.readerView, after: 0, timeout: 25) else {
+            fail("《\(book.title)》打不開")
+            w.close()
+            return nil
+        }
+        return (session, w)
+    }
+
+    private func jump(_ session: ReaderSession, _ spine: Int, _ offset: Int) async -> Bool {
+        if session.state?.shows(spine: spine, offset: offset) == true { return true }
+        let serial = session.readerView.stateSerial
+        session.go(spine: spine, offset: offset)
+        _ = await waitShown(session.readerView, after: serial, timeout: 10)
+        return session.state?.shows(spine: spine, offset: offset) == true
+    }
+
+    private func raw(_ session: ReaderSession, _ spine: Int, _ a: Int, _ b: Int) -> String {
+        guard let r = session.texts?.chapter(spine)?.raw, a <= b, b <= r.count else { return "" }
+        return String(decoding: r[a ..< b], as: UTF16.self)
+    }
+
+    private func runNotes(_ book: BookRecord, _ tag: String) async {
+        log("## 書籤、螢光筆、搜尋：《\(book.title)》")
+        guard let (session, w) = await openReader(book, size: CGSize(width: 1000, height: 640), layout: .spread) else { return }
+        defer { w.close() }
+        let view = session.readerView, library = LibraryStore.shared
+        guard let texts = session.texts else { fail("\(tag)：讀不到書的文字"); return }
+
+        // 1. 直接讀 XHTML 算的位置，要和網頁裡的一模一樣
+        var checked = 0
+        for i in texts.paths.indices {
+            guard let c = texts.chapter(i), c.raw.count > 0, await jump(session, i, min(c.raw.count / 2, c.raw.count - 1)),
+                  let info = view.currentPageInfo, session.state?.spine == i else { continue }
+            if info.totalChars != c.raw.count { fail("\(tag)：第 \(i) 章字數不同：網頁 \(info.totalChars)、直接讀 \(c.raw.count)") }
+            let a = info.offset, b = min(info.end, a + 40)
+            if b > a, let picked = await view.select(a, b), picked != raw(session, i, a, b) { fail("\(tag)：第 \(i) 章第 \(a) 字起的文字對不上") }
+            session.endSelection()
+            checked += 1
+        }
+        log("- 位置核對：\(checked) 章")
+        if checked < texts.paths.count / 2 { fail("\(tag)：只核對了 \(checked)／\(texts.paths.count) 章") }
+
+        // 2. 搜尋：跳到中間那一筆
+        session.searchQuery = "君子"
+        session.setPanel(.search)
+        _ = await waitUntil(8) { session.searchResult?.query == "君子" && !session.isSearching }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        await capture(w, "ui-20-search-\(tag)")
+        session.setPanel(nil)
+        guard let hits = session.searchResult?.hits, hits.count > 4 else { fail("\(tag)：搜尋「君子」只有 \(session.searchResult?.hits.count ?? -1) 筆"); return }
+        let hit = hits[hits.count / 2]
+        session.showHit(hit.id)
+        _ = await waitUntil(8) { session.state?.shows(spine: hit.spine, offset: hit.start) == true && view.isIdle }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        if session.state?.shows(spine: hit.spine, offset: hit.start) != true { fail("\(tag)：沒有跳到搜尋結果") }
+        await capture(w, "ui-21-hit-\(tag)")
+        log("- 搜尋「君子」：\(hits.count) 筆；畫得出標示：\(view.marksWork ? "可以" : "不行")")
+        if !view.marksWork { fail("\(tag)：這台 Mac 的 WebKit 畫不出螢光筆") }
+        session.nextHit()
+        if session.findIndex != hit.id + 1 { fail("\(tag)：下一筆沒有前進") }
+        session.previousHit()
+        _ = await waitUntil(6) { session.state?.shows(spine: hit.spine, offset: hit.start) == true && view.isIdle }
+        session.closeFind()
+
+        // 3. 用滑鼠拖曳選字，跳出選單
+        guard let s = session.state else { return }
+        let start = s.position.offset + 6
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        if let from = await view.box(start, start + 1), let to = await view.box(start + 9, start + 10) {
+            await drag(w, view, from: CGPoint(x: from.midX, y: from.midY), to: CGPoint(x: to.midX, y: to.midY))
+            _ = await waitUntil(3) { session.selection != nil }
+            if let picked = session.selection {
+                log("- 滑鼠選字：「\(session.text(of: picked))」")
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                await captureScreen(w, "ui-22-menu-\(tag)")
+            } else {
+                fail("\(tag)：用滑鼠拖曳選字，沒有跳出選單")
+            }
+        } else {
+            log("- 注意：第一段文字不在畫面上，略過滑鼠選字")
+        }
+        session.endSelection()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+
+        // 4. 畫螢光筆（各種顏色）、寫筆記、加書籤
+        let spine = s.spine
+        func pick(_ a: Int, _ b: Int) -> ReaderSelection {
+            ReaderSelection(spine: spine, start: a, end: b, text: raw(session, spine, a, b), markID: nil, sourcePage: nil, rect: .zero)
+        }
+        var firstID: String?
+        for (i, color) in MarkColor.allCases.enumerated() {
+            let a = start + i * 14
+            guard a + 10 < s.endOffset else { break }
+            let id = session.highlight(pick(a, a + 10), color)
+            if i == 0 { firstID = id }
+            if i % 2 == 1, let id { session.setNote("測試筆記", id) }
+        }
+        session.toggleBookmark()
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        await capture(w, "ui-23-marks-\(tag)")
+        if !view.showsRibbon || !session.isBookmarked { fail("\(tag)：加了書籤，沒有出現緞帶") }
+        if view.supportsCurl, let image = await view.curlPreview(forward: true, progress: 0.35, cornerDrag: true) { save(image, "ui-24-marks-curl-\(tag)") }
+
+        // 5. 點螢光筆：跳出選單，可以寫筆記
+        if let id = firstID, let mark = session.notes.highlight(id), let box = await view.box(mark.start + 1, mark.start + 2) {
+            let p = CGPoint(x: box.midX, y: box.midY)
+            await drag(w, view, from: p, to: p)
+            _ = await waitUntil(3) { session.selection != nil }
+            if session.selection?.markID != id { fail("\(tag)：點螢光筆，沒有跳出它的選單") }
+            session.endSelection()
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        if library.notes(book.id) != session.notes { fail("\(tag)：筆記存檔和畫面上的不一樣") }
+
+        // 6. 翻走再回來：標記還在；筆記面板
+        let marks = session.notes.highlights.count
+        var serial = view.stateSerial
+        session.turn(.next)
+        _ = await waitShown(view, after: serial, timeout: 8)
+        if view.showsRibbon { fail("\(tag)：翻到下一頁，書籤緞帶還在") }
+        serial = view.stateSerial
+        session.turn(.previous)
+        _ = await waitShown(view, after: serial, timeout: 8)
+        if !view.showsRibbon { fail("\(tag)：翻回來，書籤緞帶不見了") }
+        session.setPanel(.notes)
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await capture(w, "ui-25-notes-\(tag)")
+        session.setPanel(nil)
+        session.toggleBookmark()
+        if session.isBookmarked { fail("\(tag)：書籤拿不掉") }
+        log("- 螢光筆 \(marks) 段")
+
+        // 7. 選單本身的樣子（寫筆記）
+        if let id = session.notes.highlights.first(where: { !$0.note.isEmpty })?.id, let h = session.notes.highlight(id) {
+            var sel = pick(h.start, h.end)
+            sel.markID = id
+            let menu = host(HStack(alignment: .top, spacing: 20) {
+                SelectionMenu(session: session, selection: sel) {}
+                SelectionMenu(session: session, selection: sel, editing: true) {}
+            }.padding(20), size: CGSize(width: 600, height: 300), title: "選單")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await capture(menu, "ui-26-menu-\(tag)")
+            menu.close()
+        }
+        log("")
+    }
+
+    // MARK: - 對照原書：在閱讀器裡找到原書的那一行，改字、更新、還原
+
+    private func runCompare(_ jobID: String, _ bookID: String) async {
+        log("## 對照原書與改錯字")
+        let making = MakingStore.shared, library = LibraryStore.shared, p = making.project(jobID)
+        guard let book = library.book(bookID), let (session, w) = await openReader(book, size: CGSize(width: 1000, height: 640), layout: .single) else { return }
+        defer { w.close() }
+        let original = (try? String(contentsOf: p.text, encoding: .utf8)) ?? ""
+        guard let texts = session.texts, let info = try? p.loadInfo(), let range = info.pages else { fail("對照：讀不到書"); return }
+        // 書中間的一句「子曰」：畫螢光筆，等一下看它有沒有跟著搬
+        let hits = texts.search("子曰").hits
+        guard hits.count > 4 else { fail("對照：做好的書裡只有 \(hits.count) 個「子曰」"); return }
+        let hit = hits[hits.count / 2]
+        _ = await jump(session, hit.spine, hit.start)
+        let sel = ReaderSelection(spine: hit.spine, start: hit.start, end: hit.end + 6, text: "", markID: nil, sourcePage: session.state?.sourcePage, rect: .zero)
+        guard let mark = session.highlight(sel, .green).flatMap({ session.notes.highlight($0) }) else { fail("對照：畫不上螢光筆"); return }
+        session.toggleBookmark()
+        let passage = session.passage(sel)
+        let place = await Task.detached { LineLocator.find(passage, in: p, pages: range) }.value
+        log("- 「\(mark.text)」在原書第 \(place?.page ?? -1) 頁（\(place?.line ?? "找不到那一行")），段落從第 \(passage.page ?? -1) 頁開始")
+        guard let line = place?.line, let raw = place.flatMap({ p.loadPage($0.page) })?.lines.first(where: { $0.identity == line }) else {
+            fail("對照：找不到原書的那一行")
+            return
+        }
+
+        let was = Patch.apply(p.loadPatches().filter { $0.lineKey == line }, to: raw.text)
+        do { try p.setHumanText("新加的字" + was, for: raw) } catch { fail("對照：\(error.localizedDescription)"); return }
+        let proof = host(ProofView(jobID: jobID, title: book.title, passage: passage).environment(making), size: CGSize(width: 1000, height: 640), title: "對照原書")
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        await capture(proof, "ui-30-compare")
+        proof.close()
+
+        for (step, name) in ["改字", "還原"].enumerated() {
+            if step == 1 { try? p.savePatches(MakeProject.removingHumanText(line, in: p.loadPatches())) }
+            let before = session.bookID, serial = session.readerView.stateSerial
+            making.export(jobID)
+            guard await waitUntil(60, { session.bookID != before }), await waitShown(session.readerView, after: serial, timeout: 20) else {
+                fail("對照：\(name)之後，閱讀視窗沒有換成新的書")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await capture(w, "ui-31-after-\(step + 1)")
+            let text = (try? String(contentsOf: p.text, encoding: .utf8)) ?? ""
+            if step == 0, !text.contains("新加的字") { fail("對照：改的字沒有進到書裡") }
+            if step == 1, text != original { fail("對照：還原之後和原來不一樣") }
+            if session.texts?.search("新加的字").hits.count != (step == 0 ? 1 : 0) { fail("對照：\(name)之後，閱讀器裡的文字不對") }
+            let moved = session.notes.highlights.first
+            if moved?.text != mark.text || moved.map({ session.texts?.chapter($0.spine)?.text($0.start, $0.end) }) != mark.text {
+                fail("對照：\(name)之後，螢光筆沒有跟著原來的字：「\(moved?.text ?? "不見了")」")
+            }
+            if session.notes.bookmarks.count != 1 || !session.isBookmarked { fail("對照：\(name)之後，書籤或閱讀位置跑掉了") }
+            if library.book(before) != nil || library.book(session.bookID) == nil { fail("對照：書架上沒有換成新的書") }
+            if library.notes(session.bookID) != session.notes || !library.notes(before).isEmpty { fail("對照：筆記檔沒有搬過去") }
+            _ = await waitUntil(10) { making.job(forBook: session.bookID)?.phase == .done }
+        }
+        log("- 改字、還原都有更新到閱讀器，螢光筆和書籤跟著搬")
+        log("")
+    }
+
+    // MARK: - 整批處理：拖進一個資料夾
+
+    private func runBatch(pdf: URL) async {
+        log("## 整批處理")
+        let making = MakingStore.shared, fm = FileManager.default
+        let folder = output.appendingPathComponent("老書")
+        defer { try? fm.removeItem(at: folder) }
+        do {
+            try fm.createDirectory(at: folder.appendingPathComponent("下冊"), withIntermediateDirectories: true)
+            for name in ["論語讀本.pdf", "論語讀本（二）.pdf", "下冊/論語讀本（三）.pdf"] { try fm.copyItem(at: pdf, to: folder.appendingPathComponent(name)) }
+        } catch { fail("整批：\(error.localizedDescription)"); return }
+        await LibraryStore.shared.addFiles([folder])
+        guard var batch = making.batch, batch.items.count == 3 else { fail("整批：拖入資料夾沒有出現清單（\(making.batch?.items.count ?? 0) 份）"); return }
+        if batch.items.filter(\.known).map(\.draft.url.lastPathComponent) != ["論語讀本.pdf"] || batch.chosen.count != 2 { fail("整批：做過的 PDF 沒有自動取消勾選") }
+        let sheet = host(BatchSheet(batch: batch).environment(AIStore.shared), size: CGSize(width: 720, height: 560), title: "整批")
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await capture(sheet, "ui-40-batch")
+        sheet.close()
+
+        // 只做前兩頁，看排隊、全部停止、全部繼續
+        for i in batch.items.indices { batch.items[i].draft.options.lastPage = 2 }
+        batch.direction = .vertical
+        let list = host(MakingView().environment(making).environment(LibraryStore.shared), size: CGSize(width: 860, height: 420), title: "製書中")
+        await making.start(batch)
+        making.stopAll()
+        _ = await waitUntil(60) { making.stoppable.isEmpty }
+        if making.paused.count != 2 { fail("整批：全部停止之後，有 \(making.paused.count) 本停住（應該 2 本）") }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        await capture(list, "ui-41-batch-paused")
+        making.resumeAll()
+        _ = await waitUntil(180) { making.activeCount == 0 }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        await capture(list, "ui-42-batch-done")
+        list.close()
+        if making.jobs.filter({ $0.phase == .done }).count != 3 { fail("整批：沒有全部做完：" + making.jobs.map(\.statusText).joined(separator: "、")) }
+        log("- 拖入資料夾：3 份 PDF，1 份做過自動略過，另外 2 份停止後可以全部繼續")
+    }
+
+    /// 送出和真的滑鼠一樣的事件：按下、拖曳、放開。from 和 to 相同就是點一下。座標是 ReaderView 裡的位置。
+    private func drag(_ w: NSWindow, _ view: ReaderView, from: CGPoint, to: CGPoint) async {
+        func send(_ type: NSEvent.EventType, _ p: CGPoint) async {
+            if let e = NSEvent.mouseEvent(with: type, location: view.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                w.sendEvent(e)
+            }
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+        await send(.leftMouseDown, from)
+        if from != to {
+            for i in 1 ... 5 {
+                let t = CGFloat(i) / 5
+                await send(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+            }
+        }
+        await send(.leftMouseUp, to)
     }
 
     /// 用假的 AI（照標準答案回答）走一遍看圖核對：確認修改有套用、可以還原、停在用量上限時不會壞掉
@@ -436,12 +724,23 @@ final class SelfTest {
         return window
     }
 
+    /// 連同跳出來的選單（另一個視窗）一起拍
+    private func captureScreen(_ window: NSWindow, _ name: String) async {
+        guard let screen = NSScreen.main?.frame else { return }
+        let f = window.frame
+        await screenshot(["-R\(Int(max(0, f.minX))),\(Int(max(0, screen.maxY - f.maxY))),\(Int(f.width)),\(Int(f.height))"], name)
+    }
+
     /// 用系統的截圖工具拍整個視窗（網頁、Metal、半透明都拍得到）
     private func capture(_ window: NSWindow, _ name: String) async {
+        await screenshot(["-o", "-l\(window.windowNumber)"], name)
+    }
+
+    private func screenshot(_ what: [String], _ name: String) async {
         let url = output.appendingPathComponent("shots/\(name).png")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        p.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
+        p.arguments = ["-x"] + what + [url.path]
         guard (try? p.run()) != nil else { log("- 注意：不能執行截圖工具"); return }
         _ = await waitUntil(6) { !p.isRunning }
         if p.isRunning { p.terminate() }

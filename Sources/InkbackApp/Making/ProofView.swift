@@ -6,6 +6,8 @@ import InkbackCore
 struct ProofView: View {
     let jobID: String
     let title: String
+    /// 從閱讀器打開時：要找的那一段文字
+    var passage: BookPassage?
     @Environment(\.dismiss) private var dismiss
     @Environment(MakingStore.self) private var making
     @State private var pageNumber = 1
@@ -21,6 +23,14 @@ struct ProofView: View {
     @State private var focused: String?
     @State private var changed = false
     @State private var pages: PDFPages?
+    /// 在這個視窗改過的行。存檔時只換這些行，不蓋掉別的視窗改的。
+    @State private var touched: Set<String> = []
+    /// 書頁放大，跟著正在看的那一行移動
+    @State private var zoomed = false
+    @State private var scroll = ScrollPosition(edge: .top)
+    /// 從閱讀器跳過來的字在那一行的哪裡
+    @State private var along: (line: String, at: Double)?
+    @State private var locating = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,10 +54,13 @@ struct ProofView: View {
             Button { pageNumber -= 1 } label: { Image(systemName: "chevron.left") }
                 .disabled(pageNumber <= range.lowerBound)
                 .help("上一頁")
-            Text("第 \(pageNumber) 頁／共 \(range.upperBound) 頁").font(.callout.monospacedDigit())
+            Text(locating ? "正在找原書的位置…" : "第 \(pageNumber) 頁／共 \(range.upperBound) 頁").font(.callout.monospacedDigit())
             Button { pageNumber += 1 } label: { Image(systemName: "chevron.right") }
                 .disabled(pageNumber >= range.upperBound)
                 .help("下一頁")
+            Toggle(isOn: $zoomed) { Image(systemName: "plus.magnifyingglass") }
+                .toggleStyle(.button)
+                .help(zoomed ? "看整頁" : "放大書頁，跟著右邊正在看的那一行")
             Spacer()
             if !aiMarks.isEmpty {
                 let waiting = aiMarks.filter { $0.status == .pending }.count
@@ -68,9 +81,10 @@ struct ProofView: View {
     private var picture: some View {
         GeometryReader { geo in
             if let image, let page {
-                let scale = min((geo.size.width - 24) / image.size.width, (geo.size.height - 24) / image.size.height)
+                let fit = min((geo.size.width - 24) / image.size.width, (geo.size.height - 24) / image.size.height)
+                let scale = zoomed ? fit * 2.2 : fit
                 let w = max(1, image.size.width * scale), h = max(1, image.size.height * scale)
-                ZStack(alignment: .topLeading) {
+                let sheet = ZStack(alignment: .topLeading) {
                     Image(nsImage: image).resizable().frame(width: w, height: h).rotationEffect(.degrees(-(page.skew ?? 0)))
                     if let line = page.lines.first(where: { key($0) == focused }), line.bbox.count == 4 {
                         Rectangle()
@@ -81,7 +95,16 @@ struct ProofView: View {
                     }
                 }
                 .frame(width: w, height: h)
-                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                if zoomed {
+                    ScrollView([.horizontal, .vertical]) { sheet }
+                        .scrollPosition($scroll)
+                        .onChange(of: ZoomTarget(page: page.page, line: focused, size: geo.size, width: w), initial: true) {
+                            let point = zoomPoint(page, w, h, geo.size)
+                            Task { @MainActor in scroll.scrollTo(point: point) }
+                        }
+                } else {
+                    sheet.position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -89,11 +112,24 @@ struct ProofView: View {
         .background(Color.primary.opacity(0.06))
     }
 
+    /// 放大時捲到哪裡：正在看的那一行放在中間
+    private func zoomPoint(_ page: ScanPage, _ w: CGFloat, _ h: CGFloat, _ view: CGSize) -> CGPoint {
+        var x = 0.5, y = 0.0
+        if let line = page.lines.first(where: { key($0) == focused }), line.bbox.count == 4 {
+            // 一行比畫面長：從閱讀器來的對準那個字，不然從行首看起
+            let at = along.flatMap { $0.line == focused ? $0.at : nil } ?? 0.2
+            x = line.bbox[0] + line.bbox[2] * (line.orientation == .vertical ? 0.5 : at)
+            y = line.bbox[1] + line.bbox[3] * (line.orientation == .vertical ? at : 0.5)
+        }
+        return CGPoint(x: min(max(0, x * w - view.width / 2), max(0, w - view.width)),
+                       y: min(max(0, y * h - view.height / 2), max(0, h - view.height)))
+    }
+
     @ViewBuilder
     private var lines: some View {
         if let page, !page.lines.isEmpty {
             let marks = Dictionary(grouping: visibleMarks(page)) { $0.lineKey }
-            ScrollViewReader { scroll in
+            ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(page.lines, id: \.self.identity) { line in
@@ -102,6 +138,10 @@ struct ProofView: View {
                                     focused = key(line)
                                 } commit: { new in
                                     save(new, for: line)
+                                }
+                                if let mine = MakeProject.humanPatch(for: key(line), in: patches) {
+                                    HumanMark(patch: mine) { undo(line) }
+                                        .padding(.leading, 18)
                                 }
                                 ForEach(marks[key(line)] ?? [], id: \.key) { mark in
                                     AIMark(patch: mark) { decide(mark, $0) }
@@ -116,7 +156,7 @@ struct ProofView: View {
                 .onChange(of: focused) { _, line in
                     if let line, line == target {
                         target = nil
-                        scroll.scrollTo(line, anchor: .center)
+                        proxy.scrollTo(line, anchor: .center)
                     }
                 }
             }
@@ -136,10 +176,21 @@ struct ProofView: View {
         guard let info = try? p.loadInfo(), let r = info.pages else { return }
         range = r
         patches = p.loadPatches()
+        // 從第一個有文字的頁開始；從閱讀器打開的，跳到正在讀的那一行
+        var first: Int?
+        if let passage {
+            zoomed = true
+            locating = true
+            let place = await Task.detached(priority: .userInitiated) { LineLocator.find(passage, in: p, pages: r) }.value
+            locating = false
+            first = place?.page
+            target = place?.line
+            along = place.flatMap { place in place.line.map { ($0, place.along) } }
+        }
+        let start = first ?? r.prefix(30).first { p.loadPage($0)?.kind == .text } ?? r.lowerBound
         pages = try? PDFPages(url: p.source)
-        // 從第一個有文字的頁開始
-        pageNumber = r.prefix(30).first { p.loadPage($0)?.kind == .text } ?? r.lowerBound
-        await load(pageNumber)
+        // 換了頁碼，.task(id:) 會去載入；沒換就自己來
+        if start == pageNumber { await load(start) } else { pageNumber = start }
     }
 
     private func load(_ number: Int) async {
@@ -164,6 +215,19 @@ struct ProofView: View {
         if let i = page?.lines.firstIndex(where: { $0.identity == line.identity }), page?.lines[i].candidates.isEmpty == false {
             page?.lines[i].candidates[0].text = text
         }
+        touched.insert(line.identity)
+        saveSoon()
+    }
+
+    /// 還原：回到打字修改之前的樣子（AI 和規則改的照樣套用）
+    private func undo(_ line: ScanLine) {
+        guard let raw = original[line.identity] else { return }
+        patches = MakeProject.removingHumanText(line.identity, in: patches)
+        if let i = page?.lines.firstIndex(where: { $0.identity == line.identity }), page?.lines[i].candidates.isEmpty == false {
+            page?.lines[i].candidates[0].text = Patch.apply(patches.filter { $0.lineKey == line.identity }, to: raw.text)
+        }
+        touched.insert(line.identity)
+        focused = line.identity
         saveSoon()
     }
 
@@ -180,7 +244,9 @@ struct ProofView: View {
         guard saving != nil else { return }
         saving?.cancel()
         saving = nil
-        do { try making.project(jobID).savePatches(patches) } catch {
+        let p = making.project(jobID)
+        let merged = p.loadPatches().filter { !touched.contains($0.lineKey) } + patches.filter { touched.contains($0.lineKey) }
+        do { try p.savePatches(merged) } catch {
             LibraryStore.shared.alertMessage = "修改沒有存起來：\(error.localizedDescription)"
         }
     }
@@ -207,6 +273,7 @@ struct ProofView: View {
             page?.lines[i].candidates[0].text = Patch.apply(patches.filter { $0.lineKey == mark.lineKey }, to: raw.text)
         }
         focused = mark.lineKey
+        touched.insert(mark.lineKey)
         saveSoon()
     }
 
@@ -226,6 +293,38 @@ struct ProofView: View {
         } else {
             pageNumber = next.page
         }
+    }
+}
+
+/// 這些變了，放大的書頁就要重新對準
+private struct ZoomTarget: Equatable {
+    var page: Int
+    var line: String?
+    var size: CGSize
+    var width: CGFloat
+}
+
+/// 使用者自己打字改過的一行：改了什麼，可以還原
+private struct HumanMark: View {
+    let patch: Patch
+    let undo: () -> Void
+
+    private var what: String {
+        if patch.before.isEmpty { return "加上「\(patch.after)」" }
+        if patch.after.isEmpty { return "刪掉「\(patch.before)」" }
+        return "「\(patch.before)」改成「\(patch.after)」"
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "pencil").foregroundStyle(Color.accentColor)
+            Text("你改過：" + what).lineLimit(3)
+            Spacer(minLength: 4)
+            Button("還原", action: undo)
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.vertical, 2)
     }
 }
 

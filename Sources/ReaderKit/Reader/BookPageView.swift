@@ -28,7 +28,44 @@ public struct PageInfo: Decodable, Equatable, Sendable {
     public let axis: String
     /// 這一頁第一個字是全章第幾個字
     public let offset: Int
+    /// 下一頁第一個字是全章第幾個字
+    public let end: Int
     public let totalChars: Int
+    /// Inkback 做的書：這一頁開頭的段落在原書第幾頁
+    public let source: Int?
+}
+
+/// 書頁上的一段標記：螢光筆，或搜尋跳過去的字（id 是空的）
+struct PageMark: Equatable, Sendable {
+    var id: String
+    var start: Int
+    var end: Int
+    /// ReaderCSS 裡 ::highlight() 的名字
+    var name: String
+
+    var jsValue: [String: Any] { ["id": id, "start": start, "end": end, "name": name] }
+}
+
+/// 網頁回報的選取（或點到的螢光筆）；rect 是書頁文字區的座標
+struct PageSelection {
+    var start: Int
+    var end: Int
+    var text: String
+    var markID: String?
+    var sourcePage: Int?
+    var rect: CGRect
+
+    init?(_ body: [String: Any]) {
+        guard let start = body["start"] as? Int, let end = body["end"] as? Int, start < end,
+              let x = body["x"] as? Double, let y = body["y"] as? Double,
+              let w = body["w"] as? Double, let h = body["h"] as? Double else { return nil }
+        self.start = start
+        self.end = end
+        text = body["text"] as? String ?? ""
+        markID = (body["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        sourcePage = (body["page"] as? String).flatMap(Int.init)
+        rect = CGRect(x: x, y: y, width: w, height: h)
+    }
 }
 
 @MainActor
@@ -79,6 +116,17 @@ final class BookPageView: NSView, WKNavigationDelegate {
     private var currentNavigation: WKNavigation?
     private var appliedCSS: String?
     private var appliedSize: CGSize = .zero
+    /// 畫著第幾版的標記；-1 是還沒畫
+    private(set) var marksRevision = -1
+    /// 這台 Mac 的 WebKit 能不能畫螢光筆（自動測試用）
+    private(set) var marksWork = true
+    private let ribbonView = RibbonView()
+
+    /// 右上角的書籤緞帶
+    var hasRibbon: Bool {
+        get { !ribbonView.isHidden }
+        set { ribbonView.isHidden = !newValue }
+    }
 
     var textRect: CGRect = .zero {
         didSet { if textRect != oldValue { needsLayout = true } }
@@ -104,6 +152,8 @@ final class BookPageView: NSView, WKNavigationDelegate {
         webView.underPageBackgroundColor = paperColor
         webView.alphaValue = 0
         addSubview(webView)
+        ribbonView.isHidden = true
+        addSubview(ribbonView)
     }
 
     @available(*, unavailable)
@@ -114,6 +164,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
     override func layout() {
         super.layout()
         webView.frame = textRect.integral
+        ribbonView.frame = RibbonView.frame(in: bounds)
     }
 
     func setBlank(_ blank: Bool) {
@@ -132,6 +183,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
         self.spine = spine
         info = nil
         appliedCSS = nil
+        marksRevision = -1
         webView.alphaValue = 0
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             navigationWaiter = c
@@ -181,6 +233,29 @@ final class BookPageView: NSView, WKNavigationDelegate {
         appliedCSS = nil
     }
 
+    /// 換上這一章的標記；已經是這一版就不動
+    func setMarks(_ marks: [PageMark], revision: Int) async {
+        guard info != nil, marksRevision != revision else { return }
+        let token = loadToken
+        let done = await call("return window.inkback ? window.inkback.setMarks(list) : null;", ["list": marks.map(\.jsValue)])
+        guard token == loadToken else { return }
+        marksRevision = revision
+        marksWork = done == "1"
+    }
+
+    /// 自動測試用：選取一段文字，和用滑鼠選的一樣
+    func select(_ start: Int, _ end: Int) async -> String? {
+        await call("return window.inkback ? window.inkback.select(start, end) : null;", ["start": start, "end": end])
+    }
+
+    /// 自動測試用：一段文字在這個 view 裡的外框；不在這一頁回傳 nil
+    func box(_ start: Int, _ end: Int) async -> CGRect? {
+        guard let s = await call("return window.inkback ? window.inkback.box(start, end) : null;", ["start": start, "end": end]),
+              let b = try? JSONDecoder().decode([String: Double].self, from: Data(s.utf8)),
+              let x = b["x"], let y = b["y"], let w = b["w"], let h = b["h"] else { return nil }
+        return CGRect(x: webView.frame.minX + x, y: webView.frame.minY + y, width: w, height: h)
+    }
+
     func clearSelection() async {
         _ = await call("return window.inkback ? window.inkback.clearSelection() : null;")
     }
@@ -216,6 +291,12 @@ final class BookPageView: NSView, WKNavigationDelegate {
             let r = webView.frame
             // CGContext 的原點在左下；這個 view 是上下翻轉的
             ctx.draw(img, in: CGRect(x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height))
+        }
+        if hasRibbon {
+            let r = ribbonView.frame
+            ctx.translateBy(x: r.minX, y: size.height - r.minY)
+            ctx.scaleBy(x: 1, y: -1)
+            RibbonView.draw(in: ctx, size: r.size)
         }
         return ctx.makeImage()
     }
@@ -278,6 +359,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
         info = nil
         chapterURL = nil
         appliedCSS = nil
+        marksRevision = -1
         finishNavigation(false)
         delegate?.pageViewContentProcessDidTerminate(self)
     }
@@ -286,5 +368,32 @@ final class BookPageView: NSView, WKNavigationDelegate {
     func handleTap(x: Double, y: Double) {
         let p = CGPoint(x: webView.frame.minX + x, y: webView.frame.minY + y)
         delegate?.pageView(self, didTapAt: p)
+    }
+}
+
+/// 書籤緞帶：從書頁上緣垂下來的紅色緞帶
+@MainActor
+final class RibbonView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// 靠右上角；工具列的按鈕會讓出這個位置
+    static func frame(in page: CGRect) -> CGRect { CGRect(x: page.maxX - 38, y: 0, width: 18, height: 40) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        Self.draw(in: ctx, size: bounds.size)
+    }
+
+    /// 原點在左上、y 往下
+    static func draw(in ctx: CGContext, size: CGSize) {
+        ctx.setFillColor(CGColor(srgbRed: 0.83, green: 0.2, blue: 0.18, alpha: 1))
+        ctx.move(to: CGPoint(x: 0, y: 0))
+        ctx.addLine(to: CGPoint(x: size.width, y: 0))
+        ctx.addLine(to: CGPoint(x: size.width, y: size.height))
+        ctx.addLine(to: CGPoint(x: size.width / 2, y: size.height - size.width * 0.42))
+        ctx.addLine(to: CGPoint(x: 0, y: size.height))
+        ctx.closePath()
+        ctx.fillPath()
     }
 }

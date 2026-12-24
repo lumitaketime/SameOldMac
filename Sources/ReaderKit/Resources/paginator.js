@@ -13,6 +13,7 @@
     vertical: false,
     negativeRTL: true,
     nodes: null,
+    index: null,
     totalChars: 0,
     scrolling: false
   };
@@ -92,6 +93,7 @@
       sc.scrollLeft = before;
     }
     S.nodes = null;
+    S.index = null;
     trimTrailing();
     return S.count;
   }
@@ -203,10 +205,10 @@
     return null;
   }
 
-  // 第 p 頁的第一個字，是全章第幾個字
-  function offsetForPage(p) {
+  // 第 p 頁的第一個字，在第幾個文字節點的第幾個字；從第 from 個節點開始找
+  function firstOnPage(p, from) {
     var ns = nodes();
-    for (var j = 0; j < ns.length; j++) {
+    for (var j = from || 0; j < ns.length; j++) {
       var e = ns[j];
       var len = e.n.data.length;
       if (!len) continue;
@@ -219,10 +221,13 @@
         while (pg === null && k < hi) { k++; pg = charPage(e.n, k); }
         if (pg === null || pg >= p) hi = mid; else lo = k + 1;
       }
-      return e.start + lo;
+      return { node: j, offset: e.start + lo };
     }
-    return S.totalChars;
+    return { node: ns.length, offset: S.totalChars };
   }
+
+  // 第 p 頁的第一個字，是全章第幾個字
+  function offsetForPage(p) { return firstOnPage(p, 0).offset; }
 
   // 全章第 o 個字在第幾頁
   function pageForOffset(o) {
@@ -268,22 +273,170 @@
     }
   }
 
+  // 第 j 個文字節點出自原書第幾頁（Inkback 做的書，段落有 data-page）
+  function sourcePage(j) {
+    var e = nodes()[j];
+    var el = e && e.n.parentElement && e.n.parentElement.closest('[data-page]');
+    var p = el ? parseInt(el.getAttribute('data-page'), 10) : NaN;
+    return isNaN(p) ? null : p;
+  }
+
   function info() {
     nodes();
+    var first = firstOnPage(S.page, 0);
+    var next = S.page + 1 < S.count ? firstOnPage(S.page + 1, first.node).offset : S.totalChars;
     return JSON.stringify({
       count: S.count, page: S.page, vertical: S.vertical, axis: S.axis,
-      offset: offsetForPage(S.page), totalChars: S.totalChars,
+      offset: first.offset, end: next, totalChars: S.totalChars, source: sourcePage(first.node),
       width: window.innerWidth, height: window.innerHeight
     });
   }
+
+  // ---- 螢光筆與搜尋標示 ----
+  // 用 CSS Custom Highlight 畫：只上色，不動書的內容，也不影響分頁
+
+  var marks = [];       // { id, start, end, name }：name 是 ::highlight() 的名字
+  var drawn = [];       // 目前畫著的名字
+
+  function canHighlight() { return !!(window.CSS && CSS.highlights && window.Highlight); }
+
+  // 全章第 o 個字在哪個節點；isEnd：o 是一段文字的結尾，算在前一個字的節點裡
+  function locate(o, isEnd) {
+    var ns = nodes();
+    var lo = 0, hi = ns.length - 1, at = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (isEnd ? ns[mid].start < o : ns[mid].start <= o) { at = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (at < 0) return null;
+    return { n: ns[at].n, i: Math.max(0, Math.min(o - ns[at].start, ns[at].n.data.length)) };
+  }
+
+  function rangeFor(start, end) {
+    var a = locate(start, false), b = locate(end, true);
+    if (!a || !b || end <= start) return null;
+    var r = document.createRange();
+    r.setStart(a.n, a.i);
+    r.setEnd(b.n, b.i);
+    return r;
+  }
+
+  function drawMarks() {
+    if (!canHighlight()) return false;
+    drawn.forEach(function (n) { CSS.highlights.delete(n); });
+    drawn = [];
+    var groups = {};
+    marks.forEach(function (m) {
+      m.range = rangeFor(m.start, m.end);
+      if (!m.range) return;
+      if (!groups[m.name]) {
+        groups[m.name] = new Highlight();
+        groups[m.name].priority = m.id ? 0 : 1;       // 搜尋標示畫在螢光筆上面
+      }
+      groups[m.name].add(m.range);
+    });
+    Object.keys(groups).forEach(function (n) { CSS.highlights.set(n, groups[n]); drawn.push(n); });
+    return true;
+  }
+
+  // 一段範圍在畫面上的外框（只算目前這頁看得到的部分）
+  function visibleBox(r) {
+    var W = window.innerWidth, H = window.innerHeight, box = null, rs = r.getClientRects();
+    for (var k = 0; k < rs.length; k++) {
+      if (!measurable(rs[k])) continue;
+      var l = Math.max(0, rs[k].left), t = Math.max(0, rs[k].top), rt = Math.min(W, rs[k].right), b = Math.min(H, rs[k].bottom);
+      if (rt - l < 0.5 || b - t < 0.5) continue;
+      box = box ? { l: Math.min(box.l, l), t: Math.min(box.t, t), r: Math.max(box.r, rt), b: Math.max(box.b, b) } : { l: l, t: t, r: rt, b: b };
+    }
+    return box;
+  }
+
+  function markAt(x, y) {
+    for (var j = marks.length - 1; j >= 0; j--) {
+      if (!marks[j].id || !marks[j].range) continue;
+      var rs = marks[j].range.getClientRects();
+      for (var k = 0; k < rs.length; k++) {
+        if (x >= rs[k].left - 1 && x <= rs[k].right + 1 && y >= rs[k].top - 1 && y <= rs[k].bottom + 1) return marks[j];
+      }
+    }
+    return null;
+  }
+
+  // ---- 選取文字 ----
+
+  function slice(a, b) {
+    var ns = nodes(), out = '';
+    for (var j = 0; j < ns.length && ns[j].start < b; j++) {
+      var s = ns[j].start, d = ns[j].n.data;
+      if (s + d.length > a) out += d.slice(Math.max(0, a - s), b - s);
+    }
+    return out;
+  }
+
+  // 選取範圍的一端，是全章第幾個字
+  function offsetOf(container, i) {
+    var ns = nodes();
+    if (container.nodeType === 3) {
+      if (!S.index) { S.index = new Map(); ns.forEach(function (e) { S.index.set(e.n, e.start); }); }
+      var at = S.index.get(container);
+      if (at !== undefined) return at + i;
+    }
+    var point = document.createRange();
+    point.setStart(container, i);
+    point.collapse(true);
+    for (var j = 0; j < ns.length; j++) if (point.comparePoint(ns[j].n, 0) >= 0) return ns[j].start;
+    return S.totalChars;
+  }
+
+  function report(type, start, end, range, id) {
+    var box = visibleBox(range);
+    if (!box) {
+      // 量不到字的外框（少數字型）：至少知道在哪裡
+      var c = range.getBoundingClientRect();
+      var x = Math.max(0, Math.min(window.innerWidth - 1, c.left)), y = Math.max(0, Math.min(window.innerHeight - 1, c.top));
+      box = { l: x, t: y, r: x + Math.max(1, c.width), b: y + Math.max(1, c.height) };
+    }
+    var el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var source = el && el.closest ? el.closest('[data-page]') : null;
+    post({
+      type: type, start: start, end: end, text: slice(start, Math.min(end, start + 20000)), id: id || '',
+      page: source ? source.getAttribute('data-page') : '',
+      x: box.l, y: box.t, w: box.r - box.l, h: box.b - box.t
+    });
+  }
+
+  function reportSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    var r = sel.getRangeAt(0);
+    var a = offsetOf(r.startContainer, r.startOffset), b = offsetOf(r.endContainer, r.endOffset);
+    var text = slice(a, b);
+    var lead = text.length - text.replace(/^\s+/, '').length, tail = text.length - text.replace(/\s+$/, '').length;
+    if (lead >= text.length) return;
+    report('selection', a + lead, b - tail, r);
+  }
+
+  // 按下時已經有選取的文字：這一下是要取消選取，不要當成點書頁
+  var hadSelection = false;
+  window.addEventListener('mousedown', function (e) {
+    var sel = window.getSelection();
+    hadSelection = !!sel && !sel.isCollapsed && e.detail < 2;
+  }, true);
+
+  window.addEventListener('mouseup', function (e) {
+    if (e.button === 0) setTimeout(reportSelection, 0);
+  }, true);
 
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button !== 0) return;
     var sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
+    if (hadSelection) { hadSelection = false; return; }
     var t = e.target;
     if (t && t.closest && t.closest('a[href]')) return;
-    post({ type: 'tap', x: e.clientX, y: e.clientY });
+    var m = markAt(e.clientX, e.clientY);
+    if (m) report('mark', m.start, m.end, m.range, m.id);
+    else post({ type: 'tap', x: e.clientX, y: e.clientY });
   }, false);
 
   window.inkback = {
@@ -304,6 +457,25 @@
       var sel = window.getSelection();
       if (sel) sel.removeAllRanges();
       return '{}';
+    },
+    // 換掉全部標記：[{ id, start, end, name }]
+    setMarks: function (list) {
+      marks = list.map(function (m) { return { id: m.id, start: m.start, end: m.end, name: m.name }; });
+      return drawMarks() ? '1' : '0';
+    },
+    // 測試用：選取一段文字，和使用者用滑鼠選的一樣
+    select: function (start, end) {
+      var r = rangeFor(start, end), sel = window.getSelection();
+      if (!r || !sel) return null;
+      sel.removeAllRanges();
+      sel.addRange(r);
+      reportSelection();
+      return slice(start, end);
+    },
+    // 測試用：第 start 到 end 個字在畫面上的外框
+    box: function (start, end) {
+      var r = rangeFor(start, end), b = r && visibleBox(r);
+      return b ? JSON.stringify({ x: b.l, y: b.t, w: b.r - b.l, h: b.b - b.t }) : null;
     },
     // 測試用：直接用目前狀態算
     pageForOffset: function (o) { return pageForOffset(o); },

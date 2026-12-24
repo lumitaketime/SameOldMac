@@ -67,6 +67,8 @@ struct LibraryPaths {
     var books: URL { library.appendingPathComponent("Books", isDirectory: true) }
     /// 製書的工作資料夾
     var projects: URL { library.appendingPathComponent("Projects", isDirectory: true) }
+    /// 書籤、螢光筆、筆記；從書庫移除書時保留
+    func notes(_ id: String) -> URL { library.appendingPathComponent("Notes/\(id).json") }
     var settings: URL { library.appendingPathComponent("settings.json") }
     var libraryJSON: URL { support.appendingPathComponent("library.json") }
     var covers: URL { support.appendingPathComponent("Covers", isDirectory: true) }
@@ -355,29 +357,63 @@ final class LibraryStore {
         if !failed.isEmpty { NSLog("Inkback：範例書加入失敗：\(failed)") }
     }
 
-    /// 拖進來或選取的檔案：PDF 拿去轉成書，其他當成 EPUB 加入
+    /// 拖進來或選取的檔案、資料夾：PDF 拿去轉成書，其他當成 EPUB 加入
     @discardableResult
     func addFiles(_ urls: [URL]) async -> [String] {
-        let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
-        let others = urls.filter { $0.pathExtension.lowercased() != "pdf" }
-        if !pdfs.isEmpty { await MakingStore.shared.propose(pdfs) }
-        return others.isEmpty ? [] : await importBooks(others)
+        let found = await Task.detached(priority: .userInitiated) { FileCollector(urls) }.value
+        if found.isEmpty, !urls.isEmpty { alertMessage = "資料夾裡沒有找到 EPUB 或 PDF。" }
+        if !found.pdfs.isEmpty { await MakingStore.shared.propose(found.pdfs) }
+        return found.books.isEmpty ? [] : await importBooks(found.books)
     }
 
     /// 製書完成的 EPUB 放上書架；重新輸出時換掉舊的那本
     func addMadeBook(_ data: Data, name: String, replacing old: String?) async throws -> String {
         let id = try await importData(data, displayName: name, isSample: false)
-        if let old, old != id {
-            // 修正錯字後重新產生：閱讀進度接到新的檔案上
-            if let before = book(old), let i = books.firstIndex(where: { $0.id == id }) {
-                books[i].position = before.position
-                books[i].progress = before.progress
-                books[i].lastOpened = before.lastOpened
-                books[i].added = before.added
+        guard let old, old != id else { return id }
+        // 修正錯字後重新產生：閱讀進度、書籤、螢光筆換算到新的內容，接到新的檔案上
+        let from = paths.epub(old), to = paths.epub(id)
+        let mover = await Task.detached(priority: .userInitiated) { () -> BookMover? in
+            guard let a = try? BookTexts(epub: from), let b = try? BookTexts(epub: to) else { return nil }
+            return BookMover(from: a, to: b)
+        }.value
+        // 換算要一點時間，這段時間使用者可能又翻了頁、畫了螢光筆：用現在的
+        let oldNotes = notes(old)
+        let moved = mover.map { oldNotes.moved(by: $0) } ?? oldNotes
+        if !moved.isEmpty { saveNotes(moved, for: id) }
+        if let before = book(old), let i = books.firstIndex(where: { $0.id == id }) {
+            var position = before.position
+            if let p = position, let m = mover?.move(spine: p.spine, offset: p.offset) {
+                position = BookPosition(spine: m.spine, offset: m.offset, fraction: p.fraction)
             }
-            remove(old)
+            books[i].position = position
+            books[i].progress = before.progress
+            books[i].lastOpened = before.lastOpened
+            books[i].added = before.added
         }
+        if moved.isEmpty || FileManager.default.fileExists(atPath: paths.notes(id).path) {
+            try? FileManager.default.removeItem(at: paths.notes(old))
+        }
+        remove(old)
+        NotificationCenter.default.post(name: .inkbackBookReplaced, object: BookReplacement(old: old, new: id))
         return id
+    }
+
+    // MARK: - 筆記
+
+    func notes(_ id: String) -> ReadingNotes {
+        do { return try ReadingNotes.load(paths.notes(id)) } catch {
+            // 讀不懂就先備份，免得被覆蓋
+            let backup = paths.notes("\(id)-\(Int(Date().timeIntervalSince1970))")
+            try? FileManager.default.copyItem(at: paths.notes(id), to: backup)
+            NSLog("Inkback：筆記無法讀取，已備份到 \(backup.path)：\(error)")
+            return ReadingNotes()
+        }
+    }
+
+    func saveNotes(_ notes: ReadingNotes, for id: String) {
+        do { try notes.save(paths.notes(id)) } catch {
+            alertMessage = "筆記沒有存起來：\(error.localizedDescription)"
+        }
     }
 
     /// 匯入 EPUB（檔案或資料夾）。回傳成功加入（或原本就在書架上）的書 ID。

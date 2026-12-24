@@ -20,8 +20,9 @@ struct InkbackApp: App {
         .commands { InkbackCommands(library: library) }
 
         WindowGroup("閱讀", id: WindowID.reader, for: String.self) { $bookID in
-            ReaderWindowView(bookID: bookID)
+            ReaderWindowView(bookID: $bookID)
                 .environment(library)
+                .environment(MakingStore.shared)
                 .environment(system)
                 .background(OpenWindowCatcher())
         }
@@ -115,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter { $0.isFileURL }
         guard !files.isEmpty else { return }
-        if files.contains(where: { $0.pathExtension.lowercased() == "pdf" }) { WindowOpener.openLibrary() }
+        if files.contains(where: { $0.pathExtension.lowercased() != "epub" }) { WindowOpener.openLibrary() }
         Task { @MainActor in
             let ids = await LibraryStore.shared.addFiles(files)
             for id in ids { WindowOpener.openBook(id) }
@@ -141,7 +142,7 @@ struct InkbackCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("書庫") { openWindow(id: WindowID.library) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            Button("加入 EPUB 或 PDF…") { NotificationCenter.default.post(name: .inkbackImport, object: nil) }
+            Button("加入 EPUB、PDF 或資料夾…") { NotificationCenter.default.post(name: .inkbackImport, object: nil) }
                 .keyboardShortcut("o")
         }
         CommandGroup(after: .toolbar) {
@@ -151,10 +152,30 @@ struct InkbackCommands: Commands {
             Button("縮小字") { session?.smallerFont() }
                 .keyboardShortcut("-")
                 .disabled(session == nil)
-            Button("目錄") { session?.toggleTOC() }
+            Button("目錄") { session?.toggle(.toc) }
                 .keyboardShortcut("t", modifiers: [.command, .option])
                 .disabled(session == nil)
+            Button("筆記與書籤") { session?.toggle(.notes) }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(session == nil)
+            Button(session?.isBookmarked == true ? "拿掉書籤" : "加上書籤") { session?.toggleBookmark() }
+                .keyboardShortcut("d")
+                .disabled(session == nil)
+            Button("對照原書…") { NotificationCenter.default.post(name: .inkbackCompare, object: session) }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(session.flatMap { MakingStore.shared.job(forBook: $0.bookID) } == nil)
             Divider()
+        }
+        CommandGroup(after: .textEditing) {
+            Button("搜尋整本書…") { session?.toggle(.search) }
+                .keyboardShortcut("f")
+                .disabled(session == nil)
+            Button("下一筆") { session?.nextHit() }
+                .keyboardShortcut("g")
+                .disabled(session?.searchResult?.hits.isEmpty != false)
+            Button("上一筆") { session?.previousHit() }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(session?.searchResult?.hits.isEmpty != false)
         }
         CommandGroup(after: .appInfo) {
             Button("翻頁手感…") { NotificationCenter.default.post(name: .inkbackTurnSettings, object: nil) }
@@ -165,7 +186,18 @@ struct InkbackCommands: Commands {
 extension Notification.Name {
     static let inkbackImport = Notification.Name("InkbackImport")
     static let inkbackTurnSettings = Notification.Name("InkbackTurnSettings")
+    /// 選單的「對照原書」；object 是 ReaderSession
+    static let inkbackCompare = Notification.Name("InkbackCompare")
+    /// object 是 BookReplacement
+    static let inkbackBookReplaced = Notification.Name("InkbackBookReplaced")
 }
+
+/// 書重新產生，換成新的檔案
+struct BookReplacement {
+    let old: String
+    let new: String
+}
+
 
 struct ReaderSessionKey: FocusedValueKey {
     typealias Value = ReaderSession

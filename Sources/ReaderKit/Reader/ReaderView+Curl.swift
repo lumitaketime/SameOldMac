@@ -9,18 +9,18 @@ extension ReaderView {
         guard let renderer = curlOverlay?.renderer, slot.isReady else { return nil }
         if slot.textures.count == slot.pages.count { return nil }
         if let running = slot.textureTask { return running }
-        let gen = slot.generation
+        let gen = slot.generation, serial = slot.textureSerial
         let task = Task<Bool, Never> { @MainActor in
             var result: [MTLTexture] = []
             for page in slot.pages {
-                guard !Task.isCancelled, let image = await page.snapshot(), gen == slot.generation,
+                guard !Task.isCancelled, let image = await page.snapshot(), gen == slot.generation, serial == slot.textureSerial,
                       let texture = renderer.makeTexture(image) else {
-                    if gen == slot.generation { slot.textureTask = nil }
+                    if serial == slot.textureSerial { slot.textureTask = nil }
                     return false
                 }
                 result.append(texture)
             }
-            guard !Task.isCancelled, gen == slot.generation else { return false }
+            guard !Task.isCancelled, gen == slot.generation, serial == slot.textureSerial else { return false }
             slot.textures = result
             slot.textureTask = nil
             return true

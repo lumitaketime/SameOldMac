@@ -20,7 +20,8 @@ struct EdgeDrag {
     var direction: TurnDirection = .next
 }
 
-/// 蓋在書頁上的透明層：只有頁緣（靠外側 20% 頁寬）接收滑鼠，其他位置交給書頁（選字、點連結）
+/// 蓋在書頁上的透明層：只有頁緣（靠外側 20% 頁寬、文字以外的留白）接收滑鼠，其他位置交給書頁（選字、點連結）。
+/// 在頁緣的文字上點一下一樣會翻頁（書頁回報點擊，見 pageView(_:didTapAt:)）。
 @MainActor
 final class EdgeOverlayView: NSView {
     weak var reader: ReaderView?
@@ -39,7 +40,7 @@ final class EdgeOverlayView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = convert(point, from: superview)
-        guard bounds.contains(p), reader?.book != nil, isInHotZone(p) else { return nil }
+        guard bounds.contains(p), reader?.book != nil, isInHotZone(p), reader?.isOverText(p) != true else { return nil }
         return self
     }
 
@@ -232,7 +233,7 @@ extension ReaderView {
 
     func edgeMouseUp(_ p: CGPoint) {
         if !drag.dragging {
-            turn(drag.direction)
+            if CACurrentMediaTime() > ignoreTapsUntil { turn(drag.direction) }
         } else if drag.tracking {
             trackingEnded()
         }

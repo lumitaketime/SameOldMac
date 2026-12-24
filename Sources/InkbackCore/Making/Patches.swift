@@ -123,6 +123,16 @@ extension MakeProject {
         return all
     }
 
+    /// 使用者在這一行打字改過的地方；沒有改過是 nil
+    public static func humanPatch(for lineKey: String, in list: [Patch]) -> Patch? {
+        list.first { $0.source == .human && $0.lineKey == lineKey }
+    }
+
+    /// 還原：拿掉使用者在這一行打字改的，回到改之前（自動修改照樣套用）
+    public static func removingHumanText(_ lineKey: String, in list: [Patch]) -> [Patch] {
+        list.filter { !($0.source == .human && $0.lineKey == lineKey) }
+    }
+
     public func setHumanText(_ text: String, for line: ScanLine) throws {
         try savePatches(Self.settingHumanText(text, for: line, in: loadPatches()))
     }

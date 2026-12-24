@@ -10,6 +10,14 @@ struct MakingView: View {
 
     var body: some View {
         LazyVStack(spacing: 12) {
+            if making.paused.count > 1 || making.stoppable.count > 1 {
+                HStack(spacing: 10) {
+                    Text(summary).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                    if making.paused.count > 1 { Button("全部繼續（\(making.paused.count)）") { making.resumeAll() } }
+                    if making.stoppable.count > 1 { Button("全部停止") { making.stopAll() } }
+                }
+            }
             ForEach(making.jobs) { job in
                 row(job)
             }
@@ -35,6 +43,11 @@ struct MakingView: View {
         } message: {
             Text("會刪除複製進來的 PDF 和辨識結果。原本的 PDF 和書架上做好的書都不受影響。")
         }
+    }
+
+    private var summary: String {
+        let done = making.jobs.filter { $0.phase == .done }.count
+        return "\(making.jobs.count) 本，做好 \(done) 本" + (making.stoppable.isEmpty ? "" : "，還有 \(making.stoppable.count) 本在排隊或進行中")
     }
 
     private func row(_ job: MakeJob) -> some View {

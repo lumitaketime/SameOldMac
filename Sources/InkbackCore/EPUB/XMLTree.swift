@@ -110,7 +110,7 @@ public final class XMLTree {
         return root
     }
 
-    private static let htmlEntities: [(String, Int)] = [
+    static let htmlEntities: [(String, Int)] = [
         ("nbsp", 160), ("ensp", 8194), ("emsp", 8195), ("thinsp", 8201), ("mdash", 8212), ("ndash", 8211),
         ("hellip", 8230), ("lsquo", 8216), ("rsquo", 8217), ("ldquo", 8220), ("rdquo", 8221),
         ("middot", 183), ("copy", 169), ("reg", 174), ("trade", 8482), ("laquo", 171), ("raquo", 187),

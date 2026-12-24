@@ -1,4 +1,5 @@
 import Foundation
+import InkbackCore
 
 /// 注入每一章的樣式：字級、字型、行距、背景與文字顏色、圖片大小。
 /// 分頁用的多欄設定由 Paginator 的 JavaScript 依直排或橫排另外加上。
@@ -39,6 +40,7 @@ public enum ReaderCSS {
 
             """
         }
+        css += marks(theme)
         if theme.isDark {
             // 深色背景：書裡自己指定的深色文字也改成淺色，否則看不到
             css += """
@@ -48,5 +50,34 @@ public enum ReaderCSS {
             """
         }
         return css
+    }
+
+    /// 螢光筆在網頁裡的名字：有筆記的多一條點狀底線
+    static func markName(_ c: MarkColor, hasNote: Bool) -> String { "ib-\(c.rawValue)" + (hasNote ? "-note" : "") }
+    /// 搜尋跳過去的那幾個字
+    static let findName = "ib-find"
+
+    /// 顏色（紅、綠、藍 0～255）；底線那一種是線的顏色
+    public static func rgb(_ c: MarkColor) -> (Int, Int, Int) {
+        switch c {
+        case .yellow: return (255, 209, 26)
+        case .green: return (92, 201, 92)
+        case .blue: return (84, 166, 255)
+        case .pink: return (255, 107, 150)
+        case .purple: return (173, 112, 232)
+        case .underline: return (226, 68, 62)
+        }
+    }
+
+    private static func marks(_ theme: ReaderTheme) -> String {
+        var css = ""
+        for c in MarkColor.allCases {
+            let (r, g, b) = rgb(c)
+            let fill = c == .underline ? "" : "background-color: rgba(\(r), \(g), \(b), \(theme.isDark ? 0.36 : 0.4)); "
+            let line = "text-decoration-line: underline; text-decoration-thickness: 2px; text-decoration-color: rgb(\(r), \(g), \(b)); "
+            css += "::highlight(\(markName(c, hasNote: false))) { \(fill)\(c == .underline ? line : "")}\n"
+            css += "::highlight(\(markName(c, hasNote: true))) { \(fill)\(line)text-decoration-style: \(c == .underline ? "double" : "dotted"); }\n"
+        }
+        return css + "::highlight(\(findName)) { background-color: rgba(255, 149, 0, \(theme.isDark ? 0.6 : 0.5)); }\n"
     }
 }

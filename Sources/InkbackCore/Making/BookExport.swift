@@ -90,8 +90,8 @@ public struct BookExporter {
             for (k, block) in c.blocks.enumerated() {
                 let id = "b\(i + 1)-\(k + 1)"
                 switch block {
-                case .heading(let level, let t, _):
-                    body += "<h\(level) id=\"\(id)\">\(XML.text(t))</h\(level)>\n"
+                case .heading(let level, let t, let p):
+                    body += "<h\(level) id=\"\(id)\" data-page=\"\(p)\">\(XML.text(t))</h\(level)>\n"
                     if level > 1 { sections.append((t, id)) }
                 case .paragraph(let t, let p):
                     body += "<p id=\"\(id)\" data-page=\"\(p)\">\(XML.text(t))</p>\n"

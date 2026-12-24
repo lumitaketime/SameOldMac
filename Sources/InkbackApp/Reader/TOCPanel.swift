@@ -45,7 +45,7 @@ struct TOCPanel: View {
         }
         .background {
             // Esc 關閉目錄
-            Button("") { session.setTOCVisible(false) }
+            Button("") { session.setPanel(nil) }
                 .keyboardShortcut(.cancelAction)
                 .opacity(0)
         }
@@ -54,7 +54,7 @@ struct TOCPanel: View {
     private func row(_ entry: TOCEntry, isCurrent: Bool) -> some View {
         Button {
             session.go(to: entry)
-            session.setTOCVisible(false)
+            session.setPanel(nil)
         } label: {
             HStack(spacing: 8) {
                 Text(entry.title)
