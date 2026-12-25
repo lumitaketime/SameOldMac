@@ -19,6 +19,7 @@ extension ReaderView {
             view = PageZoomView(reader: self)
             zoomView = view
             addSubview(view)
+            delegate?.readerView(self, didZoom: true)
         }
         view.zoom(to: min(scale, Self.maxZoom), around: p ?? CGPoint(x: bounds.midX, y: bounds.midY))
     }
@@ -26,8 +27,10 @@ extension ReaderView {
     public func zoom(by k: CGFloat) { zoom(to: (zoomView?.scale ?? 1) * k) }
 
     public func endZoom() {
-        zoomView?.removeFromSuperview()
-        zoomView = nil
+        guard let zoomView else { return }
+        zoomView.removeFromSuperview()
+        self.zoomView = nil
+        delegate?.readerView(self, didZoom: false)
     }
 
     /// 觸控板雙指張開／捏合

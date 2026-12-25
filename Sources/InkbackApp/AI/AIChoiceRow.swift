@@ -43,13 +43,13 @@ struct AIChoiceRow: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(minWidth: 170, maxWidth: 230)
+                    .frame(minWidth: 200, maxWidth: 240)
                     if !efforts(c).isEmpty {
                         Picker("", selection: effort) {
                             ForEach(efforts(c), id: \.self) { Text("思考：" + AIModelOption.effortName($0)).tag($0) }
                         }
                         .labelsHidden()
-                        .frame(minWidth: 100, maxWidth: 160)
+                        .frame(minWidth: 100, maxWidth: 140)
                     }
                 }
                 Spacer(minLength: 0)

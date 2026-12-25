@@ -35,6 +35,7 @@ enum CurlShaders {
         float dir;
         float2 size;
         float edge;
+        float desk;       // 1：書頁外面的桌面
     };
 
     struct SheetVertex {
@@ -62,6 +63,19 @@ enum CurlShaders {
         float2 p = q + n * (M_PI_F * r - 2.0 * s);
         float e = length(max(max(-p, p - size), 0.0));
         return 1.0 - edge * (1.0 - smoothstep(0.0, max(r, 4.0), e));
+    }
+
+    // 桌面上的影子：書頁外面沒有捲起的紙蓋著，影子要算過整個捲筒再淡掉，不能停在捲軸線上。
+    // 捲筒正上方有兩層紙：上半圈離捲軸 r(π − φ)，下半圈離捲軸 rφ（越貼近桌面影子越淡）
+    static float deskShade(float2 q, float s, float2 n, float2 size, float r, float edge) {
+        float over = max(s - r, 0.0), w = max(r, 4.0);
+        float t = r > 0.01 ? clamp(s / r, 0.0, 1.0) : 0.0;
+        float2 foot = q - n * s;
+        float2 p = foot + n * (s > 0.0 ? r * (M_PI_F - asin(t)) : M_PI_F * r - s);
+        float2 l = foot + n * (r * asin(t));
+        float e = length(float2(length(max(max(-p, p - size), 0.0)), over));
+        float f = length(float2(length(max(max(-l, l - size), 0.0)), over));
+        return 1.0 - edge * max(1.0 - smoothstep(0.0, w, e), t * (1.0 - smoothstep(0.0, w, f)));
     }
 
     vertex SheetVertex sheetVertex(uint id [[vertex_id]],
@@ -146,7 +160,8 @@ enum CurlShaders {
         }
         if (u.edge > 0.0) {
             float2 q = float2((in.stagePoint.x - u.origin.x) * u.dir, in.stagePoint.y - u.origin.y);
-            c *= edgeShade(q, dot(q - u.axis, u.n), u.n, u.size, u.r, u.edge);
+            float s = dot(q - u.axis, u.n);
+            c *= u.desk > 0.5 ? deskShade(q, s, u.n, u.size, u.r, u.edge) : edgeShade(q, s, u.n, u.size, u.r, u.edge);
         }
         return float4(c, 1.0);
     }

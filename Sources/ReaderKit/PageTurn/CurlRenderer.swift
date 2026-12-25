@@ -51,7 +51,7 @@ final class CurlRenderer {
         var rect: SIMD4<Float>
         var stage: SIMD2<Float>, axis: SIMD2<Float>, n: SIMD2<Float>, origin: SIMD2<Float>
         var shadow: Float, r: Float, shadowWidth: Float, dir: Float
-        var size: SIMD2<Float>, edge: Float
+        var size: SIMD2<Float>, edge: Float, desk: Float
     }
 
     let device: MTLDevice
@@ -156,19 +156,19 @@ final class CurlRenderer {
 
         // 下面的頁；影子落在紙正要離開的那一邊
         e.setRenderPipelineState(quadPipeline)
-        func quad(_ rect: CGRect, _ texture: MTLTexture, shadow: Bool, edge: Float) {
+        func quad(_ rect: CGRect, _ texture: MTLTexture, shadow: Bool, edge: Float, desk: Bool = false) {
             var u = QuadUniforms(
                 rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
                 stage: stage, axis: axis, n: n, origin: origin,
                 shadow: shadow && s.shape.active ? Float(s.settings.shadowOpacity) : 0,
-                r: r, shadowWidth: max(1.5 * r, 12), dir: Float(s.dir), size: size, edge: edge)
+                r: r, shadowWidth: max(1.5 * r, 12), dir: Float(s.dir), size: size, edge: edge, desk: desk ? 1 : 0)
             e.setVertexBytes(&u, length: MemoryLayout<QuadUniforms>.stride, index: 1)
             e.setFragmentBytes(&u, length: MemoryLayout<QuadUniforms>.stride, index: 1)
             e.setFragmentTexture(texture, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         if s.showsDesk, let t = solidTexture(s.desk) {
-            quad(CGRect(origin: .zero, size: s.stage), t, shadow: false, edge: edge * (1 - s.fade))
+            quad(CGRect(origin: .zero, size: s.stage), t, shadow: false, edge: edge * (1 - s.fade), desk: true)
         }
         if let rect = s.backRect, let t = s.underBack { quad(rect, t, shadow: false, edge: edge) }
         quad(s.forwardRect, s.underForward, shadow: true, edge: edge)

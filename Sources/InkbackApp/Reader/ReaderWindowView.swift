@@ -213,6 +213,7 @@ struct ReaderScreen: View {
         .padding(.trailing, 46)  // 讓出右上角的書籤緞帶
         .padding(.top, 9)
         .frame(height: 50, alignment: .top)
+        .background { if session.isZoomed { paper.opacity(0.94) } }   // 放大時工具列底下是書頁的字
         .opacity(session.chromeVisible ? 1 : 0)
         .allowsHitTesting(session.chromeVisible)
     }
@@ -273,6 +274,7 @@ struct ReaderScreen: View {
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(secondary)
             .padding(.horizontal, 22)
+            .opacity(session.isZoomed ? 0 : 1)   // 放大時書頁鋪滿視窗，頁碼會壓在字上
             .allowsHitTesting(false)
         }
         .padding(.bottom, 12)

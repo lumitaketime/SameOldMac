@@ -59,6 +59,8 @@ public protocol ReaderViewDelegate: AnyObject {
     func readerView(_ view: ReaderView, didFail message: String)
     /// ⌘＋／⌘－：delta 是 +1 或 -1
     func readerView(_ view: ReaderView, changeFontSizeBy delta: Int)
+    /// PDF 放大了，或恢復原來大小
+    func readerView(_ view: ReaderView, didZoom zoomed: Bool)
     /// 選取了文字，或點了螢光筆
     func readerView(_ view: ReaderView, didSelect selection: ReaderSelection)
 }

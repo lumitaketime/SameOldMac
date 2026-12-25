@@ -1161,7 +1161,9 @@ private final class FakeTranslator: AIService, @unchecked Sendable {
             let p = row.split(separator: "\t", maxSplits: 1)
             return p.count == 2 ? Int(p[0]).map { ["id": $0, "text": "EN " + String(p[1])] } : nil
         }
-        return AIReply(json: try JSONSerialization.data(withJSONObject: ["items": items, "names": [Any]()]), usage: AIUsage(input: 3000, output: 2000), model: "claude-opus-5-6")
+        // 會用到上限的那一次只答一半，才停在半路上
+        let answered = limitAfter == .max ? items : Array(items.prefix(items.count / 2))
+        return AIReply(json: try JSONSerialization.data(withJSONObject: ["items": answered, "names": [Any]()]), usage: AIUsage(input: 3000, output: 2000), model: "claude-opus-5-6")
     }
 
     func cancel() {}

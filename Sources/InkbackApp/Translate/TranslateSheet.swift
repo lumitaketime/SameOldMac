@@ -64,7 +64,7 @@ struct TranslateSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 620)
+        .frame(width: 660)
         .task { await look() }
         // 檢查完有哪些 AI 可以用，才替使用者選第一個
         .onChange(of: ai.checking.isEmpty) { _, finished in

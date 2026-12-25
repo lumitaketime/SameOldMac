@@ -43,6 +43,8 @@ public final class ReaderSession {
     /// 按「搜尋」帶進搜尋欄的字
     public var searchQuery = ""
     public private(set) var pointerNearBottom = false
+    /// PDF 正在放大：書頁會蓋到視窗邊緣
+    public private(set) var isZoomed = false
     /// Aa 彈出視窗打開時，工具列不要自己藏起來
     public private(set) var chromeLocked = false
 
@@ -485,6 +487,8 @@ extension ReaderSession: ReaderViewDelegate {
     public func readerView(_ view: ReaderView, changeFontSizeBy delta: Int) {
         if delta > 0 { biggerFont() } else { smallerFont() }
     }
+
+    public func readerView(_ view: ReaderView, didZoom zoomed: Bool) { isZoomed = zoomed }
 
     public func readerView(_ view: ReaderView, didSelect selection: ReaderSelection) {
         guard panel == nil else { return }
