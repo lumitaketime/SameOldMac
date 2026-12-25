@@ -84,7 +84,48 @@ struct ReaderScreen: View {
     /// EPUB 是紙的顏色；PDF 是書頁底下桌面的顏色
     private var paper: Color { Color(rgb: session.isPDF ? theme.desk : theme.paper) }
 
+    // 一長串修飾詞編譯器推不出來，分成三段
     var body: some View {
+        followed
+            .animation(.easeInOut(duration: 0.25), value: session.chromeVisible)
+            .animation(.easeInOut(duration: 0.2), value: session.panel)
+            .animation(.easeInOut(duration: 0.2), value: session.findIndex == nil)
+            .animation(.easeInOut(duration: 0.2), value: session.pointerNearBottom)
+    }
+
+    /// 跟著系統、外觀設定和書庫的改變
+    private var followed: some View {
+        titled
+            .onChange(of: system.isDark, initial: true) { _, dark in session.setSystemDark(dark) }
+            .onChange(of: library.appearance) { _, a in session.setAppearance(a) }
+            .onChange(of: library.turnSettings) { _, s in session.setTurnSettings(s) }
+            // PDF 剛加入就打開：背景看出是直排之後，改成往右翻
+            .onChange(of: library.book(session.bookID)?.pageOptions) { _, o in if let o { session.setPageOptions(o) } }
+            .onChange(of: appearanceShown) { _, shown in session.setChromeLocked(shown) }
+            .onDisappear { LibraryStore.shared.saveNow() }
+    }
+
+    private var titled: some View {
+        layers
+            .navigationTitle(session.title.isEmpty ? "閱讀" : session.title)
+            .focusedSceneValue(\.readerSession, session)
+            .focusedSceneValue(\.focusedBookID, session.bookID)
+            .onReceive(NotificationCenter.default.publisher(for: .inkbackCompare)) { n in
+                if n.object as? ReaderSession === session { compareHere() }
+            }
+            .sheet(item: $comparing) { r in
+                ProofView(jobID: r.jobID, title: session.title, passage: r.passage).environment(making)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .inkbackBookReplaced)) { n in
+                guard let r = n.object as? BookReplacement, r.old == session.bookID else { return }
+                Task {
+                    await session.replace(bookID: r.new, epubURL: library.paths.epub(r.new), cacheURL: library.paths.cache(r.new),
+                                          position: library.book(r.new)?.position, notes: library.notes(r.new))
+                }
+            }
+    }
+
+    private var layers: some View {
         ZStack {
             paper.ignoresSafeArea()
             ReaderViewHost(view: session.readerView, dark: theme.isDark)
@@ -124,31 +165,6 @@ struct ReaderScreen: View {
                     .allowsHitTesting(false)
             }
         }
-        .navigationTitle(session.title.isEmpty ? "閱讀" : session.title)
-        .focusedSceneValue(\.readerSession, session)
-        .focusedSceneValue(\.focusedBookID, session.bookID)
-        .onReceive(NotificationCenter.default.publisher(for: .inkbackCompare)) { n in
-            if n.object as? ReaderSession === session { compareHere() }
-        }
-        .sheet(item: $comparing) { r in
-            ProofView(jobID: r.jobID, title: session.title, passage: r.passage).environment(making)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .inkbackBookReplaced)) { n in
-            guard let r = n.object as? BookReplacement, r.old == session.bookID else { return }
-            Task {
-                await session.replace(bookID: r.new, epubURL: library.paths.epub(r.new), cacheURL: library.paths.cache(r.new),
-                                      position: library.book(r.new)?.position, notes: library.notes(r.new))
-            }
-        }
-        .onChange(of: system.isDark, initial: true) { _, dark in session.setSystemDark(dark) }
-        .onChange(of: library.appearance) { _, a in session.setAppearance(a) }
-        .onChange(of: library.turnSettings) { _, s in session.setTurnSettings(s) }
-        .onChange(of: appearanceShown) { _, shown in session.setChromeLocked(shown) }
-        .onDisappear { LibraryStore.shared.saveNow() }
-        .animation(.easeInOut(duration: 0.25), value: session.chromeVisible)
-        .animation(.easeInOut(duration: 0.2), value: session.panel)
-        .animation(.easeInOut(duration: 0.2), value: session.findIndex == nil)
-        .animation(.easeInOut(duration: 0.2), value: session.pointerNearBottom)
     }
 
     /// 選字選單從文字的哪一邊跳出來：直排在左邊（放不下就右邊），橫排在下面（太低就上面）

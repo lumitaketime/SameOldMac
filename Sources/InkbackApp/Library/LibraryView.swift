@@ -15,7 +15,62 @@ struct LibraryView: View {
     @State private var dropTargeted = false
     @State private var removing: BookRecord?
 
+    // 一長串修飾詞編譯器推不出來，分成三段
     var body: some View {
+        sheets
+            .onChange(of: making.jobs.count + translate.jobs.count) { old, new in
+                if new > old { filter = .making }
+            }
+            .focusedSceneValue(\.focusedBookID, focusedBook)
+            .onReceive(NotificationCenter.default.publisher(for: .inkbackImport)) { _ in importerShown = true }
+            .frame(minWidth: 720, minHeight: 460)
+    }
+
+    private var focusedBook: String? { filter == .making ? nil : selection }
+
+    private var sheets: some View {
+        let draft = Binding<MakeDraft?>(get: { making.drafts.first }, set: { _ in })
+        let batch = Binding<MakeBatch?>(get: { making.batch }, set: { if $0 == nil { making.batch = nil } })
+        let asking = Binding<BookRecord?>(get: { translate.asking }, set: { translate.asking = $0 })
+        return dialogs
+            .sheet(item: draft) { draft in
+                MakeSheet(draft: draft).environment(AIStore.shared)
+            }
+            .sheet(item: batch) { batch in
+                BatchSheet(batch: batch).environment(AIStore.shared)
+            }
+            .sheet(item: asking) { book in
+                TranslateSheet(book: book).environment(AIStore.shared).environment(library)
+            }
+    }
+
+    private var dialogs: some View {
+        let alertShown = Binding<Bool>(get: { library.alertMessage != nil }, set: { if !$0 { library.alertMessage = nil } })
+        let removeShown = Binding<Bool>(get: { removing != nil }, set: { if !$0 { removing = nil } })
+        let removeTitle: String = removing.map { "從書庫移除《\($0.title)》？" } ?? ""
+        return split
+            .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes + [.pdf, .folder], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    Task { await add(urls) }
+                }
+            }
+            .alert("沒有完成", isPresented: alertShown) {
+                Button("好") { library.alertMessage = nil }
+            } message: {
+                Text(library.alertMessage ?? "")
+            }
+            .confirmationDialog(removeTitle, isPresented: removeShown, titleVisibility: .visible) {
+                Button("移除", role: .destructive) {
+                    if let b = removing { library.remove(b.id) }
+                    removing = nil
+                }
+                Button("取消", role: .cancel) { removing = nil }
+            } message: {
+                Text("書檔與閱讀進度會一起刪除。書籤、螢光筆和筆記會留著，再加入同一本書就會回來。")
+            }
+    }
+
+    private var split: some View {
         NavigationSplitView {
             List(selection: Binding<ShelfFilter?>(get: { filter }, set: { if let v = $0 { filter = v } })) {
                 Section("書庫") {
@@ -33,43 +88,6 @@ struct LibraryView: View {
                 .toolbar { toolbar }
                 .searchable(text: $query, placement: .toolbar, prompt: "搜尋書名或作者")
         }
-        .fileImporter(isPresented: $importerShown, allowedContentTypes: Self.epubTypes + [.pdf, .folder], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
-                Task { await add(urls) }
-            }
-        }
-        .alert("沒有完成", isPresented: Binding(get: { library.alertMessage != nil },
-                                                 set: { if !$0 { library.alertMessage = nil } })) {
-            Button("好") { library.alertMessage = nil }
-        } message: {
-            Text(library.alertMessage ?? "")
-        }
-        .confirmationDialog(removing.map { "從書庫移除《\($0.title)》？" } ?? "",
-                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible) {
-            Button("移除", role: .destructive) {
-                if let b = removing { library.remove(b.id) }
-                removing = nil
-            }
-            Button("取消", role: .cancel) { removing = nil }
-        } message: {
-            Text("書檔與閱讀進度會一起刪除。書籤、螢光筆和筆記會留著，再加入同一本書就會回來。")
-        }
-        .sheet(item: Binding(get: { making.drafts.first }, set: { _ in })) { draft in
-            MakeSheet(draft: draft).environment(AIStore.shared)
-        }
-        .sheet(item: Binding(get: { making.batch }, set: { if $0 == nil { making.batch = nil } })) { batch in
-            BatchSheet(batch: batch).environment(AIStore.shared)
-        }
-        .sheet(item: Binding(get: { translate.asking }, set: { translate.asking = $0 })) { book in
-            TranslateSheet(book: book).environment(AIStore.shared).environment(library)
-        }
-        .onChange(of: making.jobs.count + translate.jobs.count) { old, new in
-            if new > old { filter = .making }
-        }
-        .focusedSceneValue(\.focusedBookID, filter == .making ? nil : selection)
-        .onReceive(NotificationCenter.default.publisher(for: .inkbackImport)) { _ in importerShown = true }
-        .frame(minWidth: 720, minHeight: 460)
     }
 
     static let epubTypes: [UTType] = {
@@ -135,14 +153,7 @@ struct LibraryView: View {
             .background(Color(nsColor: .textBackgroundColor))
             .onTapGesture { selection = nil }
 
-            if dropTargeted {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
-                    .overlay(Text(filter == .making ? "放開來轉成文字書" : "放開來加入書庫（EPUB、PDF 或整個資料夾）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
-                    .padding(16)
-                    .allowsHitTesting(false)
-            }
+            if dropTargeted { dropHint }
             if let n = library.notice {
                 NoticeBar(notice: n)
                     .padding(.bottom, 22)
@@ -162,6 +173,16 @@ struct LibraryView: View {
             Task { await add(files) }
             return true
         } isTargeted: { dropTargeted = $0 }
+    }
+
+    private var dropHint: some View {
+        RoundedRectangle(cornerRadius: 14)
+            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
+            .overlay(Text(filter == .making ? "放開來轉成文字書" : "放開來加入書庫（EPUB、PDF 或整個資料夾）")
+                .font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
+            .padding(16)
+            .allowsHitTesting(false)
     }
 
     private var busyText: String {
