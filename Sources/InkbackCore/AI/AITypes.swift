@@ -75,10 +75,8 @@ public struct AIChoice: Codable, Equatable, Hashable, Sendable {
 
     /// 第一次選到某一家時用的模型
     public static func standard(_ p: AIProvider) -> AIChoice {
-        AIChoice(provider: p, model: p == .claude ? "opus" : "", effort: p == .claude || p == .chatgpt ? "medium" : "")
+        AIChoice(provider: p, model: p == .claude ? AIPrograms.builtInClaude[0].id : "", effort: p == .claude || p == .chatgpt ? "medium" : "")
     }
-
-    public var label: String { model.isEmpty ? provider.name : "\(provider.name)（\(AIModelOption.shortName(model))）" }
 }
 
 /// 一本書要用哪些大模型；nil 是不使用
@@ -153,7 +151,9 @@ public struct AIReply: Sendable {
     /// 符合 schema 的 JSON
     public var json: Data
     public var usage: AIUsage
-    public init(json: Data, usage: AIUsage = AIUsage()) { self.json = json; self.usage = usage }
+    /// 程式回報的實際模型代號；沒有回報就是 nil
+    public var model: String?
+    public init(json: Data, usage: AIUsage = AIUsage(), model: String? = nil) { self.json = json; self.usage = usage; self.model = model }
 }
 
 /// 能回答問題的大模型。測試時可以換成假的。

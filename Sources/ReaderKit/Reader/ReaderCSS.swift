@@ -19,7 +19,7 @@ public enum ReaderCSS {
           overflow-wrap: break-word;
         }
         body p, body div, body li, body blockquote, body dd, body dt, body td, body th {
-          line-height: \(a.lineHeight) !important;
+          line-height: \(String(format: "%.3f", a.lineHeight)) !important;
         }
         img, svg, video, canvas {
           max-width: 100% !important;

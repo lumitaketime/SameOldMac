@@ -111,7 +111,7 @@ public final class LocalAI: AIService, @unchecked Sendable {
         let u = json["usage"] as? [String: Any]
         let usage = AIUsage(input: (u?["prompt_tokens"] as? NSNumber)?.intValue ?? 0, output: (u?["completion_tokens"] as? NSNumber)?.intValue ?? 0)
         guard let text = message?["content"] as? String, let d = AIJSON.object(in: text) else { throw AIError.badAnswer(.local) }
-        return AIReply(json: d, usage: usage)
+        return AIReply(json: d, usage: usage, model: json["model"] as? String)
     }
 
     // MARK: - 找伺服器與模型

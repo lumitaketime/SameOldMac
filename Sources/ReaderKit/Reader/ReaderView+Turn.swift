@@ -27,6 +27,8 @@ extension ReaderView {
     // MARK: - 自動翻頁（點擊、按鍵）
 
     public func turn(_ dir: TurnDirection) {
+        endZoom()
+        endPose()
         switch phase {
         case .tracking:
             return
@@ -75,13 +77,14 @@ extension ReaderView {
             runQueuedTurn()
             return
         }
-        beginTurn(dir, boundary: false, grabY: bounds.height * 0.9)
+        beginTurn(dir, boundary: false, grabY: geometry.pageRects[0].minY + geometry.pageSize.height * 0.9)
         phase = .auto
         autoStart = CACurrentMediaTime()
         autoDuration = max(0.05, duration)
         startDisplayLink()
     }
 
+    /// grabY 是畫面上的高度
     func beginTurn(_ dir: TurnDirection, boundary: Bool, grabY: CGFloat) {
         turnDirection = dir
         boundaryTurn = boundary
@@ -94,7 +97,7 @@ extension ReaderView {
         if activeStyle == .curl {
             if curlReady(dir) {
                 curl = CurlTurn(width: Double(geometry.pageSize.width), height: Double(geometry.pageSize.height),
-                                grabY: Double(grabY), forward: dir == .next)
+                                grabY: Double(grabY - geometry.pageRects[0].minY), forward: dir == .next)
             } else {
                 activeStyle = .slide
             }
@@ -125,6 +128,7 @@ extension ReaderView {
     func completeTurn(commit: Bool, runQueue: Bool = true) {
         stopDisplayLink()
         phase = .idle
+        isPosing = false
         progress = 0
         curl = nil
         if commit {
@@ -165,6 +169,7 @@ extension ReaderView {
         }
         let target = slot(for: dir)
         if !target.isReady && !target.isEmptyEnd { return false }
+        if target.isEmptyEnd, effectiveStyle == .curl, !canLiftBoundary(dir) { return false }
         beginTurn(dir, boundary: target.isEmptyEnd, grabY: grabY)
         phase = .tracking
         return true

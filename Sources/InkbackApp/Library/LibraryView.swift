@@ -7,13 +7,13 @@ import ReaderKit
 struct LibraryView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(MakingStore.self) private var making
+    @Environment(TranslateStore.self) private var translate
     @State private var filter: ShelfFilter = .all
     @State private var query = ""
     @State private var selection: String?
     @State private var importerShown = false
     @State private var dropTargeted = false
     @State private var removing: BookRecord?
-    @State private var turnSettingsShown = false
 
     var body: some View {
         NavigationSplitView {
@@ -27,13 +27,6 @@ struct LibraryView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
-            .safeAreaInset(edge: .bottom) {
-                Button("翻頁手感…") { turnSettingsShown = true }
-                    .buttonStyle(.link)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-            }
         } detail: {
             shelf
                 .navigationTitle(filter.title)
@@ -45,7 +38,7 @@ struct LibraryView: View {
                 Task { await add(urls) }
             }
         }
-        .alert("無法加入", isPresented: Binding(get: { library.alertMessage != nil },
+        .alert("沒有完成", isPresented: Binding(get: { library.alertMessage != nil },
                                                  set: { if !$0 { library.alertMessage = nil } })) {
             Button("好") { library.alertMessage = nil }
         } message: {
@@ -62,21 +55,20 @@ struct LibraryView: View {
         } message: {
             Text("書檔與閱讀進度會一起刪除。書籤、螢光筆和筆記會留著，再加入同一本書就會回來。")
         }
-        .sheet(isPresented: $turnSettingsShown) {
-            TurnSettingsSheet()
-                .environment(library)
-        }
         .sheet(item: Binding(get: { making.drafts.first }, set: { _ in })) { draft in
             MakeSheet(draft: draft).environment(AIStore.shared)
         }
         .sheet(item: Binding(get: { making.batch }, set: { if $0 == nil { making.batch = nil } })) { batch in
             BatchSheet(batch: batch).environment(AIStore.shared)
         }
-        .onChange(of: making.jobs.count) { old, new in
+        .sheet(item: Binding(get: { translate.asking }, set: { translate.asking = $0 })) { book in
+            TranslateSheet(book: book).environment(AIStore.shared).environment(library)
+        }
+        .onChange(of: making.jobs.count + translate.jobs.count) { old, new in
             if new > old { filter = .making }
         }
+        .focusedSceneValue(\.focusedBookID, filter == .making ? nil : selection)
         .onReceive(NotificationCenter.default.publisher(for: .inkbackImport)) { _ in importerShown = true }
-        .onReceive(NotificationCenter.default.publisher(for: .inkbackTurnSettings)) { _ in turnSettingsShown = true }
         .frame(minWidth: 720, minHeight: 460)
     }
 
@@ -100,9 +92,9 @@ struct LibraryView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button { importerShown = true } label: {
-                Label("加入書", systemImage: "plus")
+                Label(filter == .making ? "選擇 PDF" : "加入書", systemImage: "plus")
             }
-            .help("加入 EPUB、掃描 PDF 或整個資料夾（也可以直接拖進視窗）")
+            .help(filter == .making ? "選擇掃描的 PDF，轉成文字書（也可以直接拖進來）" : "加入 EPUB、PDF 或整個資料夾（也可以直接拖進視窗）")
         }
     }
 
@@ -112,9 +104,9 @@ struct LibraryView: View {
         ZStack {
             ScrollView {
                 if filter == .making {
-                    if making.jobs.isEmpty {
-                        emptyState(symbol: "doc.viewfinder", title: "把掃描的 PDF 拖進來",
-                                   detail: "Inkback 會辨識書頁上的文字，做成 EPUB 和 TXT，完成後自動放上書架。一次拖好幾份或整個資料夾也可以。")
+                    if making.jobs.isEmpty, translate.jobs.isEmpty {
+                        emptyState(symbol: "doc.viewfinder", title: "把掃描的 PDF 拖到這一頁",
+                                   detail: "Inkback 會辨識書頁上的文字，做成 EPUB 和 TXT，完成後自動放上書架。一次拖好幾份或整個資料夾也可以。\n只想直接讀 PDF 的話，拖到「全部書籍」就好。")
                     } else {
                         MakingView()
                     }
@@ -122,7 +114,7 @@ struct LibraryView: View {
                     if query.isEmpty {
                         emptyState(symbol: filter == .recent ? "clock" : "books.vertical",
                                    title: filter == .recent ? "還沒有讀過的書" : "書庫是空的",
-                                   detail: "把 EPUB 或掃描的 PDF 拖進這個視窗，或按右上角的「＋」加入。")
+                                   detail: "把 EPUB 或 PDF 拖進這個視窗，或按右上角的「＋」加入，馬上就能讀。")
                     } else {
                         emptyState(symbol: "magnifyingglass", title: "找不到「\(query)」", detail: "換個書名或作者試試看。")
                     }
@@ -133,14 +125,7 @@ struct LibraryView: View {
                             BookCard(book: book, selected: selection == book.id)
                                 .onTapGesture(count: 2) { open(book) }
                                 .onTapGesture { selection = book.id }
-                                .contextMenu {
-                                    Button("打開") { open(book) }
-                                    Button("在 Finder 中顯示") {
-                                        NSWorkspace.shared.activateFileViewerSelecting([library.paths.epub(book.id)])
-                                    }
-                                    Divider()
-                                    Button("從書庫移除…", role: .destructive) { removing = book }
-                                }
+                                .contextMenu { menu(book) }
                         }
                     }
                     .padding(.horizontal, 32)
@@ -154,22 +139,50 @@ struct LibraryView: View {
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.08)))
-                    .overlay(Text("放開來加入（EPUB、PDF 或整個資料夾）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
+                    .overlay(Text(filter == .making ? "放開來轉成文字書" : "放開來加入書庫（EPUB、PDF 或整個資料夾）").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor))
                     .padding(16)
                     .allowsHitTesting(false)
             }
-            if library.isImporting || making.reading != nil {
-                ProgressView(making.reading.map { "正在讀取 PDF…（\($0.done + 1)／\($0.total)）" } ?? "正在加入…")
+            if let n = library.notice {
+                NoticeBar(notice: n)
+                    .padding(.bottom, 22)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if library.isImporting || making.reading != nil || translate.converting != nil {
+                ProgressView(busyText)
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
+        .animation(.easeOut(duration: 0.2), value: library.notice)
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { $0.isFileURL }
             guard !files.isEmpty else { return false }
             Task { await add(files) }
             return true
         } isTargeted: { dropTargeted = $0 }
+    }
+
+    private var busyText: String {
+        if let r = making.reading { return "正在讀取 PDF…（\(r.done + 1)／\(r.total)）" }
+        if let t = translate.converting { return "正在轉換《\(t)》…" }
+        return "正在加入…"
+    }
+
+    @ViewBuilder
+    private func menu(_ book: BookRecord) -> some View {
+        Button("打開") { open(book) }
+        Divider()
+        Button(book.isPDF ? "匯出 PDF…" : "匯出 EPUB…") { library.export(book.id) }
+        if book.isPDF {
+            Button("轉成文字書…") { Task { await making.propose(shelf: book) } }
+        } else {
+            Button("翻譯…") { translate.ask(book.id) }
+        }
+        Button("在 Finder 中顯示") { NSWorkspace.shared.activateFileViewerSelecting([library.paths.file(book)]) }
+        Divider()
+        Button("從書庫移除…", role: .destructive) { removing = book }
     }
 
     private func emptyState(symbol: String, title: String, detail: String) -> some View {
@@ -185,11 +198,49 @@ struct LibraryView: View {
         .padding(.horizontal, 40)
     }
 
-    private func add(_ urls: [URL]) async { await library.addFiles(urls) }
+    /// 拖到「製書與翻譯」頁的 PDF 才轉成文字書；其他頁直接放上書架
+    private func add(_ urls: [URL]) async {
+        let convert = filter == .making
+        let ids = await library.addFiles(urls, convert: convert)
+        if convert, let id = ids.last, let b = library.book(id) { library.notice = ShelfNotice(text: "《\(b.title)》已放上書架", bookID: id) }
+    }
 
     private func open(_ book: BookRecord) {
         selection = book.id
         WindowOpener.openBook(book.id)
+    }
+}
+
+/// 書架下緣的一句話：剛加入、轉換好或匯出了什麼，幾秒後自己消失
+struct NoticeBar: View {
+    let notice: ShelfNotice
+    @Environment(LibraryStore.self) private var library
+    @Environment(MakingStore.self) private var making
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(notice.text).lineLimit(1).truncationMode(.middle)
+            if let id = notice.bookID {
+                Button("打開") { library.notice = nil; WindowOpener.openBook(id) }
+                if notice.canConvert, let book = library.book(id) {
+                    Button("轉成文字書…") { library.notice = nil; Task { await making.propose(shelf: book) } }
+                }
+            }
+            Button { library.notice = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain)
+                .help("關閉")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+        .padding(.horizontal, 24)
+        .task(id: notice.id) {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if !Task.isCancelled, library.notice?.id == notice.id { library.notice = nil }
+        }
     }
 }
 
@@ -206,6 +257,17 @@ struct BookCard: View {
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .clipShape(UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 2,
                                                   bottomTrailingRadius: 6, topTrailingRadius: 6))
+                .overlay(alignment: .bottomTrailing) {
+                    if book.isPDF {
+                        Text("PDF")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                            .padding(7)
+                    }
+                }
                 .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
                 .shadow(color: .black.opacity(0.16), radius: 10, y: 8)
                 .overlay {
@@ -223,7 +285,7 @@ struct BookCard: View {
                     Text(book.title)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
-                    Text(book.author.isEmpty ? "作者不詳" : book.author)
+                    Text(book.author.isEmpty ? (book.isPDF ? "PDF" : "作者不詳") : book.author)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -234,7 +296,7 @@ struct BookCard: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help(book.title)
+        .help([book.title, book.note].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }

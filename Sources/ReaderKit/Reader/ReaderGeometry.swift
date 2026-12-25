@@ -32,11 +32,12 @@ public struct ReaderGeometry: Equatable, Sendable {
         let spread = wantsSpread(size: CGSize(width: w, height: h), layout: a.layout)
         let m = spread ? 2 : 1
         let pageW = spread ? (w / 2).rounded(.down) : w
-        let level = min(max(a.margin, 0), 2)
+        let r = min(max(a.margin, ReaderAppearance.marginRange.lowerBound), ReaderAppearance.marginRange.upperBound)
 
-        var side = max([18.0, 28.0, 44.0][level], pageW * [0.055, 0.085, 0.12][level])
-        var top = max(54.0, h * [0.06, 0.075, 0.09][level])
-        var bottom = max(46.0, h * [0.055, 0.07, 0.085][level])
+        // 上下留白跟著邊界一起變，但要放得下工具列和頁碼
+        var side = max(max(10, 330 * r), pageW * r)
+        var top = max(54.0, h * (0.06 + (r - 0.055) * 0.46))
+        var bottom = max(46.0, h * (0.055 + (r - 0.055) * 0.46))
 
         // 單頁而且很寬時，橫排的一行不要太長：最多大約 38 個字
         if !spread, !vertical {
@@ -65,5 +66,25 @@ public struct ReaderGeometry: Equatable, Sendable {
             texts.append(CGRect(x: ((pageW - tw) / 2).rounded(.down), y: top.rounded(.down), width: tw, height: th))
         }
         return ReaderGeometry(size: CGSize(width: w, height: h), pagesPerUnit: m, pageRects: pages, textRects: texts)
+    }
+
+    /// PDF：書頁照原來的比例放在中間，雙頁在書脊相接。aspect 是寬／高。
+    public static func make(size: CGSize, appearance a: ReaderAppearance, pageAspect aspect: Double) -> ReaderGeometry {
+        let w = max(size.width.rounded(.down), 1), h = max(size.height.rounded(.down), 1)
+        // 橫式的頁面（投影片）自動時一次一頁
+        let spread = a.layout == .auto && aspect > 1.15 ? false : wantsSpread(size: CGSize(width: w, height: h), layout: a.layout)
+        let m = spread ? 2 : 1
+        let r = min(max(a.margin, ReaderAppearance.marginRange.lowerBound), ReaderAppearance.marginRange.upperBound)
+        let pad = min(6 + (r - 0.02) * 520, min(w, h) * 0.2)
+        // 下面要放得下頁碼
+        let bottom = max(pad, 30)
+        let maxH = max(h - pad - bottom, 40), maxW = max((w - pad * 2) / CGFloat(m), 30)
+        let ratio = CGFloat(min(max(aspect, 0.2), 5))
+        let pageH = min(maxH, maxW / ratio).rounded(.down)
+        let pageW = max((pageH * ratio).rounded(.down), 20)
+        let x0 = ((w - pageW * CGFloat(m)) / 2).rounded(.down), y0 = (pad + (maxH - pageH) / 2).rounded(.down)
+        let pages = (0 ..< m).map { CGRect(x: x0 + CGFloat($0) * pageW, y: y0, width: pageW, height: pageH) }
+        return ReaderGeometry(size: CGSize(width: w, height: h), pagesPerUnit: m, pageRects: pages,
+                              textRects: pages.map { CGRect(origin: .zero, size: $0.size) })
     }
 }

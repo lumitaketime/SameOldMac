@@ -14,23 +14,70 @@ final class AIStore {
     private(set) var signingIn: AIProvider?
     /// 登入沒成功時的說明
     private(set) var signInMessage: String?
+    /// 「試問一句」正在等哪一家、結果
+    private(set) var asking: Set<AIProvider> = []
+    private(set) var answers: [AIProvider: Answer] = [:]
     var settings: AISettings {
-        didSet { if settings != oldValue { save() } }
+        didSet {
+            guard settings != oldValue else { return }
+            AIPrograms.claudeOverride = settings.claudeModels
+            save()
+        }
+    }
+
+    struct Answer: Equatable {
+        var text: String
+        var isGood: Bool
     }
     /// 自動測試用固定的狀態，不去檢查這台電腦
     @ObservationIgnored private var isFixed = false
 
     private var url: URL { LibraryStore.shared.paths.settings }
 
-    private init() { settings = AISettings.load(LibraryStore.shared.paths.settings) }
+    private init() {
+        settings = AISettings.load(LibraryStore.shared.paths.settings)
+        AIPrograms.claudeOverride = settings.claudeModels
+    }
 
     private func save() {
         do { try settings.save(to: url) } catch { NSLog("Inkback：無法寫入 settings.json：\(error)") }
     }
 
-    func setForTesting(_ states: [AIProvider: AIPrograms.State]) {
+    func setForTesting(_ states: [AIProvider: AIPrograms.State], answers: [AIProvider: Answer] = [:]) {
         isFixed = true
         self.states = states
+        self.answers = answers
+    }
+
+    /// 這一家現在會用哪個模型：設定裡選過的優先
+    func current(_ p: AIProvider) -> AIChoice {
+        [settings.plan.proof, settings.plan.scan, settings.translate].compactMap { $0 }.first { $0.provider == p } ?? initial(p, needsImage: false)
+    }
+
+    /// 真的問一句最短的話，看回答的是哪一個模型
+    func ask(_ p: AIProvider) {
+        guard !asking.contains(p), !isFixed else { return }
+        asking.insert(p)
+        answers[p] = nil
+        var choice = current(p)
+        if choice.effort == "high" { choice.effort = "medium" }
+        let server = settings.localServer
+        Task {
+            do {
+                let service = try await AIPrograms.service(for: choice, localServer: server)
+                let r = try await Task.detached(priority: .userInitiated) { try AICheck.run(service) }.value
+                answers[p] = Answer(text: String(format: "剛才回答的是 %@（%.0f 秒）", r.modelName, max(1, r.seconds)), isGood: true)
+            } catch {
+                answers[p] = Answer(text: error.localizedDescription, isGood: false)
+            }
+            asking.remove(p)
+        }
+    }
+
+    /// 第一個可以用的
+    func firstReady(needsImage: Bool) -> AIChoice? {
+        AIProvider.allCases.first { states[$0]?.isReady == true && problem(initial($0, needsImage: needsImage), needsImage: needsImage) == nil }
+            .map { initial($0, needsImage: needsImage) }
     }
 
     /// 重新檢查每一家（同時進行）
@@ -89,9 +136,10 @@ final class AIStore {
     static func notice(_ plan: AIPlan) -> String {
         if plan.isEmpty { return "文字辨識全部在這台 Mac 上進行，不會上傳。" }
         var sent: [String] = []
-        if let c = plan.scan?.provider.company, let n = plan.scan?.provider.name { sent.append("每一頁的書頁圖片和文字會送到 \(c)（\(n)）") }
-        if let c = plan.proof?.provider.company, let n = plan.proof?.provider.name { sent.append("書的文字會送到 \(c)（\(n)）") }
-        if sent.isEmpty { return "大模型也在這台 Mac 上執行，不會上傳，但會花比較久。" }
+        if let c = plan.scan, let company = c.provider.company { sent.append("每一頁的書頁圖片和文字會送到 \(company)（\(c.modelName)）") }
+        if let c = plan.proof, let company = c.provider.company { sent.append("書的文字會送到 \(company)（\(c.modelName)）") }
+        if sent.isEmpty { let names = [plan.scan, plan.proof].compactMap { $0?.modelName }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            return "\(names.joined(separator: "、")) 也在這台 Mac 上執行，不會上傳，但會花比較久。" }
         return sent.joined(separator: "，") + "，用的是你自己方案的用量。建議先做十頁，看看效果和用掉多少。"
     }
 }

@@ -13,6 +13,7 @@ struct InkbackApp: App {
             LibraryView()
                 .environment(library)
                 .environment(MakingStore.shared)
+                .environment(TranslateStore.shared)
                 .environment(system)
                 .background(OpenWindowCatcher())
         }
@@ -31,7 +32,7 @@ struct InkbackApp: App {
         .commandsRemoved()
 
         Settings {
-            AISettingsView().environment(AIStore.shared)
+            SettingsView().environment(AIStore.shared).environment(library)
         }
     }
 }
@@ -77,7 +78,7 @@ enum WindowOpener {
         }
     }
 
-    /// PDF 的確認視窗要有書庫視窗才顯示得出來
+    /// 轉成文字書、翻譯的視窗要有書庫視窗才顯示得出來
     static func openLibrary() { action?(id: WindowID.library) }
 
     static func install(_ action: OpenWindowAction) {
@@ -116,16 +117,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter { $0.isFileURL }
         guard !files.isEmpty else { return }
-        if files.contains(where: { $0.pathExtension.lowercased() != "epub" }) { WindowOpener.openLibrary() }
         Task { @MainActor in
             let ids = await LibraryStore.shared.addFiles(files)
-            for id in ids { WindowOpener.openBook(id) }
+            // 一次很多本就停在書架，不要跳出一大堆視窗
+            if ids.isEmpty || ids.count > 3 { WindowOpener.openLibrary() } else { ids.forEach(WindowOpener.openBook) }
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TranslateStore.shared.quit()
         MakingStore.shared.quit()
         LibraryStore.shared.saveNow()
         LibraryStore.shared.saveSettingsNow()
@@ -137,6 +139,10 @@ struct InkbackCommands: Commands {
     let library: LibraryStore
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.readerSession) private var session
+    /// 書架上選取的書，或閱讀視窗裡的書
+    @FocusedValue(\.focusedBookID) private var bookID
+
+    private var book: BookRecord? { bookID.flatMap(library.book) }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -144,14 +150,25 @@ struct InkbackCommands: Commands {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
             Button("加入 EPUB、PDF 或資料夾…") { NotificationCenter.default.post(name: .inkbackImport, object: nil) }
                 .keyboardShortcut("o")
+            Divider()
+            Button(book?.isPDF == true ? "匯出 PDF…" : "匯出 EPUB…") { if let bookID { library.export(bookID) } }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(book == nil)
+            Button("翻譯…") { if let bookID { TranslateStore.shared.ask(bookID) } }
+                .disabled(book == nil || book?.isPDF == true)
+            Button("轉成文字書…") { if let book { Task { await MakingStore.shared.propose(shelf: book) } } }
+                .disabled(book?.isPDF != true)
         }
         CommandGroup(after: .toolbar) {
-            Button("放大字") { session?.biggerFont() }
+            Button(session?.isPDF == true ? "放大" : "放大字") { session?.zoomIn() }
                 .keyboardShortcut("+")
                 .disabled(session == nil)
-            Button("縮小字") { session?.smallerFont() }
+            Button(session?.isPDF == true ? "縮小" : "縮小字") { session?.zoomOut() }
                 .keyboardShortcut("-")
                 .disabled(session == nil)
+            Button("整頁大小") { session?.zoomReset() }
+                .keyboardShortcut("0")
+                .disabled(session?.isPDF != true)
             Button("目錄") { session?.toggle(.toc) }
                 .keyboardShortcut("t", modifiers: [.command, .option])
                 .disabled(session == nil)
@@ -177,15 +194,11 @@ struct InkbackCommands: Commands {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(session?.searchResult?.hits.isEmpty != false)
         }
-        CommandGroup(after: .appInfo) {
-            Button("翻頁手感…") { NotificationCenter.default.post(name: .inkbackTurnSettings, object: nil) }
-        }
     }
 }
 
 extension Notification.Name {
     static let inkbackImport = Notification.Name("InkbackImport")
-    static let inkbackTurnSettings = Notification.Name("InkbackTurnSettings")
     /// 選單的「對照原書」；object 是 ReaderSession
     static let inkbackCompare = Notification.Name("InkbackCompare")
     /// object 是 BookReplacement
@@ -203,7 +216,16 @@ struct ReaderSessionKey: FocusedValueKey {
     typealias Value = ReaderSession
 }
 
+struct FocusedBookIDKey: FocusedValueKey {
+    typealias Value = String
+}
+
 extension FocusedValues {
+    var focusedBookID: String? {
+        get { self[FocusedBookIDKey.self] }
+        set { self[FocusedBookIDKey.self] = newValue }
+    }
+
     var readerSession: ReaderSession? {
         get { self[ReaderSessionKey.self] }
         set { self[ReaderSessionKey.self] = newValue }

@@ -5,14 +5,23 @@ import InkbackCore
 /// 閱讀視窗的側邊面板
 public enum ReaderPanel: Sendable { case toc, notes, search }
 
+/// 打開的是哪一種書
+public enum ReaderContent: String, Codable, Sendable { case epub, pdf }
+
 /// 一個閱讀視窗的狀態，給 SwiftUI 介面用：書、外觀、頁碼、工具列顯示與否。
 @MainActor
 @Observable
 public final class ReaderSession {
     public private(set) var bookID: String
+    /// EPUB 或 PDF 檔案
     public private(set) var epubURL: URL
     public private(set) var cacheURL: URL
+    public let content: ReaderContent
     public let readerView: ReaderView
+    /// PDF：往哪邊翻、封面是不是自己一頁
+    public private(set) var pageOptions: PageBookOptions
+    /// PDF 沒有文字層（掃描的圖片），不能搜尋
+    public private(set) var hasNoText = false
 
     public private(set) var book: EPUBBook?
     public private(set) var errorMessage: String?
@@ -40,6 +49,11 @@ public final class ReaderSession {
     @ObservationIgnored public var onPositionChange: ((BookPosition, Double) -> Void)?
     @ObservationIgnored public var onAppearanceChange: ((ReaderAppearance) -> Void)?
     @ObservationIgnored public var onNotesChange: ((ReadingNotes) -> Void)?
+    @ObservationIgnored public var onPageOptionsChange: ((PageBookOptions) -> Void)?
+    @ObservationIgnored private var pdf: PDFBook?
+    @ObservationIgnored private var outline: [PageBook.OutlineItem] = []
+    @ObservationIgnored private let givenTitle: String
+    @ObservationIgnored private let givenAuthor: String
     /// 全書的文字，搜尋和筆記用
     @ObservationIgnored public private(set) var texts: BookTexts?
     /// 正在跳到別的地方，state 還是跳之前的
@@ -48,8 +62,14 @@ public final class ReaderSession {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private let initialPosition: BookPosition?
 
-    public init(bookID: String, epubURL: URL, cacheURL: URL, position: BookPosition?, notes: ReadingNotes = ReadingNotes(),
+    /// title、author 給 PDF 用（EPUB 讀檔案裡寫的）
+    public init(bookID: String, epubURL: URL, cacheURL: URL, content: ReaderContent = .epub, title: String = "", author: String = "",
+                pageOptions: PageBookOptions = PageBookOptions(), position: BookPosition?, notes: ReadingNotes = ReadingNotes(),
                 appearance: ReaderAppearance, turnSettings: PageTurnSettings) {
+        self.content = content
+        self.pageOptions = pageOptions
+        givenTitle = title
+        givenAuthor = author
         self.bookID = bookID
         self.epubURL = epubURL
         self.cacheURL = cacheURL
@@ -68,6 +88,7 @@ public final class ReaderSession {
         isLoading = true
         errorMessage = nil
         let epub = epubURL, cache = cacheURL
+        if isPDF { await openPDF(); return }
         do {
             let book = try await Task.detached(priority: .userInitiated) { () throws -> EPUBBook in
                 try BookFiles.extract(epub: epub, to: cache)
@@ -84,6 +105,42 @@ public final class ReaderSession {
             isLoading = false
         }
     }
+
+    private func openPDF() async {
+        let url = epubURL
+        do {
+            let (pdf, outline) = try await Task.detached(priority: .userInitiated) { () throws -> (PDFBook, [PageBook.OutlineItem]) in
+                let p = try PDFBook(url: url)
+                return (p, p.outline())
+            }.value
+            self.pdf = pdf
+            self.outline = outline
+            readerView.setNotes(notes, find: nil)
+            readerView.setAppearance(appearance, theme: theme)
+            showPDF(pdf, position: initialPosition)
+            showChrome(autoHide: true)
+        } catch {
+            errorMessage = error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    private func showPDF(_ pdf: PDFBook, position: BookPosition?) {
+        let b = PageBook.book(title: givenTitle.isEmpty ? pdf.title ?? "" : givenTitle, author: givenAuthor, outline: outline,
+                              rightToLeft: pageOptions.rightToLeft)
+        book = b
+        readerView.open(images: pdf, book: b, firstPageAlone: pageOptions.firstPageAlone, position: position)
+    }
+
+    /// 改翻頁方向、封面要不要自己一頁
+    public func setPageOptions(_ o: PageBookOptions) {
+        guard o != pageOptions else { return }
+        pageOptions = o
+        if let pdf { showPDF(pdf, position: state?.position) }
+        onPageOptionsChange?(o)
+    }
+
+    public var isPDF: Bool { content == .pdf }
 
     /// 這本書重新做過（改了錯字）：換到新的檔案，停在同一個地方。position 與 notes 已經換算到新的內容。
     public func replace(bookID: String, epubURL: URL, cacheURL: URL, position: BookPosition?, notes: ReadingNotes) async {
@@ -116,10 +173,18 @@ public final class ReaderSession {
     public var totalPages: Int? { state?.totalPages }
 
     /// 目前所在的目錄項目：章節在目前這章之前（含）的最後一項；同一章有好幾項時取第一項
-    public var currentTOCEntry: TOCEntry? { state.flatMap { tocEntry(spine: $0.spine) } }
+    public var currentTOCEntry: TOCEntry? { state.flatMap { tocEntry(spine: $0.spine, offset: max($0.endOffset - 1, 0)) } }
 
-    private func tocEntry(spine: Int) -> TOCEntry? {
+    private func tocEntry(spine: Int, offset: Int) -> TOCEntry? {
         var best: TOCEntry?
+        if isPDF {
+            // 目錄項目記的是頁碼：這一頁之前（含）的最後一項
+            var at = -1
+            for e in toc {
+                if let p = PageBook.page(fragment: e.fragment), p <= offset, p > at { (best, at) = (e, p) }
+            }
+            return best
+        }
         for e in toc {
             guard let s = e.spineIndex, s <= spine else { continue }
             if best == nil || s > (best?.spineIndex ?? -1) { best = e }
@@ -128,7 +193,7 @@ public final class ReaderSession {
     }
 
     public var chapterTitle: String { currentTOCEntry?.title ?? "" }
-    public func chapterTitle(spine: Int) -> String { tocEntry(spine: spine)?.title ?? "" }
+    public func chapterTitle(spine: Int, offset: Int = 0) -> String { tocEntry(spine: spine, offset: offset)?.title ?? "" }
     public var tocVisible: Bool { panel == .toc }
 
     public var pageLabel: String {
@@ -143,6 +208,7 @@ public final class ReaderSession {
         guard let s = state else { return "" }
         let left = s.pagesInChapter - (s.pageInChapter + s.pagesShown)
         if s.isAtEnd { return "全書最後一頁" }
+        if isPDF { return "還剩 \(left) 頁" }
         return left > 0 ? "本章還剩 \(left) 頁" : "本章最後一頁"
     }
 
@@ -174,6 +240,11 @@ public final class ReaderSession {
         a.fontSizeIndex -= 1
         setAppearance(a)
     }
+
+    /// ⌘＋：EPUB 放大文字，PDF 放大書頁
+    public func zoomIn() { if isPDF { readerView.zoom(by: 1.3) } else { biggerFont() } }
+    public func zoomOut() { if isPDF { readerView.zoom(by: 1 / 1.3) } else { smallerFont() } }
+    public func zoomReset() { readerView.endZoom() }
 
     public func setSystemDark(_ dark: Bool) {
         guard dark != systemIsDark else { return }
@@ -254,8 +325,9 @@ extension ReaderSession {
             return
         }
         let offset = s.position.offset
-        let excerpt = texts?.chapter(s.spine)?.excerpt(from: offset) ?? ""
-        changeNotes { $0.add(ReadingBookmark(spine: s.spine, offset: offset, excerpt: excerpt, chapter: chapterTitle(spine: s.spine))) }
+        let excerpt = isPDF ? "第 \(offset + 1) 頁" : texts?.chapter(s.spine)?.excerpt(from: offset) ?? ""
+        let chapter = chapterTitle(spine: s.spine, offset: offset)
+        changeNotes { $0.add(ReadingBookmark(spine: s.spine, offset: offset, excerpt: excerpt, chapter: chapter)) }
     }
 
     public func removeBookmark(_ id: String) { changeNotes { $0.removeBookmarks([id]) } }
@@ -336,7 +408,8 @@ extension ReaderSession {
     /// 搜尋全書；打字時一直呼叫，舊的會自動取消
     public func search(_ query: String) {
         searchTask?.cancel()
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let texts else {
+        let texts = self.texts, pdf = self.pdf
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, texts != nil || pdf != nil else {
             isSearching = false
             searchResult = nil
             closeFind()
@@ -347,11 +420,16 @@ extension ReaderSession {
         searchTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            let work = Task.detached(priority: .userInitiated) { texts.search(query, isCancelled: { Task.isCancelled }) }
+            let work = Task.detached(priority: .userInitiated) { () -> SearchResult? in
+                if let texts { return texts.search(query, isCancelled: { Task.isCancelled }) }
+                guard let pdf, pdf.hasText() else { return nil }
+                return PageBook.search(query, pageCount: pdf.pageCount, isCancelled: { Task.isCancelled }, text: pdf.text(page:))
+            }
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.closeFind()
-            self.searchResult = result
+            self.hasNoText = result == nil
+            self.searchResult = result ?? SearchResult(query: query)
             self.isSearching = false
         }
     }

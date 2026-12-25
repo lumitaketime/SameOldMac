@@ -12,6 +12,9 @@ public enum SampleBooks {
         [horizontal(), vertical(), illustrated()]
     }
 
+    /// 設定裡「試翻」用的示範書內文：篇名與段落
+    public static var demoText: [(title: String, passages: [String])] { Lunyu.selected.map { ($0.name, $0.passages) } }
+
     /// 寫到資料夾，回傳檔案位置
     @discardableResult
     public static func write(to directory: URL) throws -> [URL] {

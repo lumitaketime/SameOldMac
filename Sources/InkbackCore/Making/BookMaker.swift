@@ -183,12 +183,18 @@ public final class BookMaker: @unchecked Sendable {
         case .vertical: return .vertical
         case .auto: break
         }
+        let o = Self.orientation(of: source, pages: range) { self.isCancelled }
+        if isCancelled { throw MakeError.cancelled }
+        return o
+    }
+
+    /// 抽幾頁看版面，判斷整本書是橫排還是直排
+    public static func orientation(of source: PageSource, pages range: ClosedRange<Int>, isCancelled: () -> Bool = { false }) -> TextOrientation {
         let count = range.count
         let picks = count <= 8 ? Array(range) : (1 ... 8).map { range.lowerBound + count * $0 / 9 }
         var votes = 0
-        for p in picks {
-            if isCancelled { throw MakeError.cancelled }
-            Self.pool {
+        for p in picks where !isCancelled() {
+            pool {
                 guard let raw = try? source.grayImage(page: p) else { return }
                 let l = LayoutAnalyzer().analyze(Deskew.straighten(raw, degrees: Deskew.angle(raw)))
                 if l.orientationIsCertain, l.pictureRatio < 0.4 { votes += l.orientation == .vertical ? 1 : -1 }

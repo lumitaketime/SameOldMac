@@ -40,8 +40,9 @@ struct ReaderWindowView: View {
             missing = true
             return
         }
-        let s = ReaderSession(bookID: id, epubURL: library.paths.epub(id), cacheURL: library.paths.cache(id),
-                              position: record.position, notes: library.notes(id), appearance: library.appearance,
+        let s = ReaderSession(bookID: id, epubURL: library.paths.file(record), cacheURL: library.paths.cache(id),
+                              content: record.content ?? .epub, title: record.title, author: record.author,
+                              pageOptions: record.pageOptions ?? PageBookOptions(), position: record.position, notes: library.notes(id), appearance: library.appearance,
                               turnSettings: library.turnSettings)
         s.setSystemDark(system.isDark)
         s.onPositionChange = { [weak s] position, progress in
@@ -51,6 +52,10 @@ struct ReaderWindowView: View {
         s.onNotesChange = { [weak s] notes in
             guard let s else { return }
             LibraryStore.shared.saveNotes(notes, for: s.bookID)
+        }
+        s.onPageOptionsChange = { [weak s] o in
+            guard let s else { return }
+            LibraryStore.shared.setPageOptions(s.bookID, o)
         }
         s.onAppearanceChange = { a in
             LibraryStore.shared.setAppearance(a)
@@ -76,7 +81,8 @@ struct ReaderScreen: View {
     private var theme: ReaderTheme { session.theme }
     private var ink: Color { Color(rgb: theme.ink) }
     private var secondary: Color { Color(rgb: theme.secondary) }
-    private var paper: Color { Color(rgb: theme.paper) }
+    /// EPUB 是紙的顏色；PDF 是書頁底下桌面的顏色
+    private var paper: Color { Color(rgb: session.isPDF ? theme.desk : theme.paper) }
 
     var body: some View {
         ZStack {
@@ -120,6 +126,7 @@ struct ReaderScreen: View {
         }
         .navigationTitle(session.title.isEmpty ? "閱讀" : session.title)
         .focusedSceneValue(\.readerSession, session)
+        .focusedSceneValue(\.focusedBookID, session.bookID)
         .onReceive(NotificationCenter.default.publisher(for: .inkbackCompare)) { n in
             if n.object as? ReaderSession === session { compareHere() }
         }
@@ -184,6 +191,7 @@ struct ReaderScreen: View {
                 .popover(isPresented: $appearanceShown, arrowEdge: .bottom) {
                     AppearancePanel(session: session)
                 }
+            moreMenu
         }
         .padding(.leading, 78)   // 讓出視窗左上角的紅黃綠按鈕
         .padding(.trailing, 46)  // 讓出右上角的書籤緞帶
@@ -191,6 +199,36 @@ struct ReaderScreen: View {
         .frame(height: 50, alignment: .top)
         .opacity(session.chromeVisible ? 1 : 0)
         .allowsHitTesting(session.chromeVisible)
+    }
+
+    /// 匯出、翻譯、轉成文字書、對照原書
+    private var moreMenu: some View {
+        Menu {
+            Button(session.isPDF ? "匯出 PDF…" : "匯出 EPUB…") { library.export(session.bookID) }
+            if session.isPDF {
+                Button("轉成文字書…") { convert() }
+            } else {
+                Button("翻譯…") { TranslateStore.shared.ask(session.bookID) }
+            }
+            if job != nil { Button("對照原書…") { compareHere() } }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 15, weight: .medium)).foregroundStyle(ink)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(ink)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
+        .help("匯出、翻譯")
+    }
+
+    /// PDF 轉成文字書：確認視窗在書庫
+    private func convert() {
+        guard let book = library.book(session.bookID) else { return }
+        session.setPanel(nil)
+        Task { await making.propose(shelf: book) }
     }
 
     // MARK: - 底部：頁碼與進度條
@@ -242,7 +280,7 @@ struct ReaderScreen: View {
                 switch panel {
                 case .toc: TOCPanel(session: session)
                 case .notes: NotesPanel(session: session)
-                case .search: SearchPanel(session: session)
+                case .search: SearchPanel(session: session, convert: convert)
                 }
             }
             .frame(width: 320)

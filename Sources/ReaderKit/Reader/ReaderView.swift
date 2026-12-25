@@ -81,11 +81,18 @@ public final class ReaderView: NSView {
     public private(set) var book: EPUBBook?
     public private(set) var readerAppearance = ReaderAppearance()
     public private(set) var theme: ReaderTheme = .white
-    public var turnSettings = PageTurnSettings()
+    public var turnSettings = PageTurnSettings() {
+        didSet { if turnSettings != oldValue { refreshPose() } }
+    }
     /// 鍵盤翻頁（目錄打開時關掉，讓方向鍵給目錄用）
     public var keyboardEnabled = true
 
     private var root: URL?
+    /// PDF 這種一頁一張圖的書；EPUB 是 nil
+    private(set) var images: PageImageSource?
+    private var imageCache: PageImageCache?
+    /// 雙頁時第一頁（封面）自己一頁
+    private(set) var firstPageAlone = true
     private(set) var css = ""
     private(set) var geometry = ReaderGeometry.zero
     private(set) var isVertical = false
@@ -142,10 +149,20 @@ public final class ReaderView: NSView {
 
     // 輸入（ReaderView+Input.swift）
     var monitors: [Any] = []
+    /// 鍵盤翻頁要不要攔（設定裡的試翻不攔）
+    public var capturesKeys = true
+    /// 可不可以放大（設定裡的試翻不行）
+    public var zoomEnabled = true
     var gesture = TrackpadGesture()
     var drag = EdgeDrag()
     var lastWheelTurn: CFTimeInterval = 0
     var wheelAccumulator: CGFloat = 0
+
+    // 放大 PDF（ReaderView+Zoom.swift）
+    var zoomView: PageZoomView?
+    /// 設定裡的試翻：停在翻到一半的樣子（ReaderView+Pose.swift）
+    var isPosing = false
+    var wantedPose: Double?
 
     public override init(frame frameRect: NSRect) {
         let config = WKWebViewConfiguration()
@@ -201,6 +218,9 @@ public final class ReaderView: NSView {
         }
         self.book = book
         self.root = root
+        images = nil
+        imageCache = nil
+        applyColors()
         isVertical = book.hasVerticalWriting
         var pos = position ?? BookPosition(spine: firstLinearSpine(book), offset: 0, fraction: 0)
         if !book.spine.indices.contains(pos.spine) { pos = BookPosition(spine: firstLinearSpine(book), offset: 0, fraction: 0) }
@@ -209,6 +229,25 @@ public final class ReaderView: NSView {
         needsLayout = true
         scheduleRelayout(force: true)
     }
+
+    /// 打開一頁一張圖的書（PDF）。book 由 PageBook.book 產生。
+    public func open(images new: PageImageSource, book: EPUBBook, firstPageAlone alone: Bool, position: BookPosition?) {
+        endZoom()
+        if images !== new {
+            for slot in [current, next, previous] { slot.discardPages() }
+            imageCache = PageImageCache(source: new)
+        }
+        (images, self.book, firstPageAlone, root, isVertical) = (new, book, alone, nil, false)
+        applyColors()
+        let page = min(max(position?.offset ?? 0, 0), new.pageCount - 1)
+        pendingPosition = BookPosition(spine: 0, offset: page, fraction: 0)
+        geometry = .zero
+        needsLayout = true
+        scheduleRelayout(force: true)
+    }
+
+    /// 雙頁而且封面自己一頁：前面多算一頁空的
+    var pageShift: Int { images != nil && firstPageAlone && geometry.pagesPerUnit == 2 ? 1 : 0 }
 
     /// 書重新做過（改了錯字）：在背後排好新的內容再換到前面，停在同一個地方
     public func reopen(book new: EPUBBook, root newRoot: URL, position: BookPosition) {
@@ -286,9 +325,11 @@ public final class ReaderView: NSView {
     }
 
     var paperColor: NSColor { NSColor(srgb: theme.paper) }
+    /// 書頁底下的顏色：EPUB 的紙鋪滿整個視窗；PDF 看得到桌面
+    var stageColor: NSColor { NSColor(srgb: images == nil ? theme.paper : theme.desk) }
 
     private func applyColors() {
-        let paper = paperColor
+        let paper = stageColor
         layer?.backgroundColor = paper.cgColor
         pagesContainer.layer?.backgroundColor = paper.cgColor
         for slot in [current, next, previous] {
@@ -301,7 +342,7 @@ public final class ReaderView: NSView {
     func makePageView() -> BookPageView {
         let v = BookPageView(configuration: configuration, world: world)
         v.delegate = self
-        v.paperColor = paperColor
+        v.paperColor = stageColor
         return v
     }
 
@@ -328,8 +369,14 @@ public final class ReaderView: NSView {
 
     private func scheduleRelayout(force: Bool) {
         guard book != nil, bounds.width > 80, bounds.height > 80 else { return }
-        let g = ReaderGeometry.make(size: bounds.size, appearance: readerAppearance, vertical: isVertical)
+        let g: ReaderGeometry
+        if let images {
+            g = ReaderGeometry.make(size: bounds.size, appearance: readerAppearance, pageAspect: images.aspect)
+        } else {
+            g = ReaderGeometry.make(size: bounds.size, appearance: readerAppearance, vertical: isVertical)
+        }
         if !force, g == geometry { return }
+        endZoom()
         if g != geometry {
             geometry = g
             applyGeometryFrames()
@@ -385,6 +432,7 @@ public final class ReaderView: NSView {
 
     private func currentPosition() -> BookPosition? {
         guard current.isReady, let u = current.unit, let info = current.pages.first?.info else { return nil }
+        if images != nil { return lastState?.position }
         let f = u.pageCount > 0 ? Double(info.page) / Double(u.pageCount) : 0
         return BookPosition(spine: u.spine, offset: info.offset, fraction: f)
     }
@@ -429,6 +477,7 @@ public final class ReaderView: NSView {
     /// 開始排版；舊內容立刻作廢（連續翻頁時才不會翻到還沒換掉的舊頁）
     @discardableResult
     func startShow(_ slot: PageSlot, target: SlotTarget) -> Task<Bool, Never>? {
+        if let images { return startShowImages(slot, target: target, images) }
         guard let book, let root, book.spine.indices.contains(target.spine) else { return nil }
         slot.reset()
         let gen = slot.generation
@@ -477,6 +526,65 @@ public final class ReaderView: NSView {
         }
         slot.task = task
         return task
+    }
+
+    /// PDF：把這個位置的書頁畫成剛好大小的圖
+    private func startShowImages(_ slot: PageSlot, target: SlotTarget, _ source: PageImageSource) -> Task<Bool, Never>? {
+        guard let cache = imageCache else { return nil }
+        slot.reset()
+        let gen = slot.generation, m = geometry.pagesPerUnit, shift = pageShift, total = source.pageCount
+        let count = total + shift
+        let wanted: Int
+        switch target.pageTarget(per: m) {
+        case .page(let p): wanted = p
+        case .last: wanted = count - 1
+        case .offset(let o): wanted = o + shift
+        case .fraction(let f): wanted = Int(f * Double(total)) + shift
+        case .fragment(let id): wanted = (PageBook.page(fragment: id) ?? 0) + shift
+        }
+        let index = min(max(wanted, 0), count - 1) / m
+        slot.ensurePages(m) { makePageView() }
+        layoutSlotPages(slot)
+        slot.layoutSubtreeIfNeeded()
+        var jobs: [(page: BookPageView, number: Int, style: PageImageStyle)] = []
+        for (i, page) in slot.pages.enumerated() {
+            let k = index * m + i - shift
+            let exists = k >= 0 && k < total
+            let at = min(max(k, 0), total - 1)
+            page.prepareImage(exists: exists, info: PageInfo(count: count, page: index * m + i, offset: at, end: exists ? at + 1 : at, source: at + 1))
+            if exists { jobs.append((page, k, imageStyle(side: i))) }
+        }
+        let scale = window?.backingScaleFactor ?? 2
+        let w = Int((geometry.pageSize.width * scale).rounded()), h = Int((geometry.pageSize.height * scale).rounded())
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            // 兩頁一起畫
+            let drawing = jobs.map { job in Task { @MainActor in await cache.image(page: job.number, width: w, height: h, style: job.style) } }
+            for (job, d) in zip(jobs, drawing) {
+                guard let image = await d.value, gen == slot.generation else { return false }
+                job.page.setImage(image)
+            }
+            guard let self, gen == slot.generation else { return false }
+            slot.unit = PageUnit(spine: 0, index: index, pageCount: count)
+            slot.isReady = true
+            self.updateRibbon(slot)
+            if self.effectiveStyle == .curl { self.captureTextures(slot) }
+            return true
+        }
+        slot.task = task
+        return task
+    }
+
+    /// 第 i 頁（0 是排前面的那頁）的樣子：書脊在哪一邊
+    func imageStyle(side i: Int) -> PageImageStyle {
+        let spine: PageImageStyle.Spine = geometry.pagesPerUnit == 1 ? .none : ((i == 0) == spineOnLeft ? .right : .left)
+        return PageImageStyle(theme: theme, inverts: readerAppearance.invertsPages, spine: spine)
+    }
+
+    /// 放大看時重畫得更清楚
+    func zoomedImage(page: Int, width: Int, height: Int, side: Int) async -> CGImage? {
+        guard let images else { return nil }
+        let style = imageStyle(side: side)
+        return await Task.detached(priority: .userInitiated) { PagePainter.image(images, page: page, width: width, height: height, style: style) }.value
     }
 
     private func noteCount(spine: Int, count: Int) {
@@ -553,6 +661,7 @@ public final class ReaderView: NSView {
 
     /// 跳到指定位置：在背後的位置排好，再換到前面，不會閃
     func jump(to target: SlotTarget) async {
+        endZoom()
         finishTurnImmediately()
         let slot = previous
         guard await show(slot, target: target) else { return }
@@ -583,6 +692,10 @@ public final class ReaderView: NSView {
     /// 跳到全書第幾頁（從 1 開始）；頁數還沒算好時不動
     public func go(toGlobalPage g: Int) {
         guard let book else { return }
+        if images != nil {
+            Task { await jump(to: .offset(spine: 0, offset: g - 1)) }
+            return
+        }
         var before = 0
         for (i, item) in book.spine.enumerated() where item.linear {
             guard let c = counts[i] else { return }
@@ -610,6 +723,7 @@ public final class ReaderView: NSView {
 
     func reportPage() {
         guard current.isReady, let u = current.unit, let info = current.pages.first?.info else { return }
+        if let images { reportImagePage(u, total: images.pageCount); return }
         let m = geometry.pagesPerUnit
         let lead = u.index * m
         let shown = min(m, max(1, u.pageCount - lead))
@@ -626,8 +740,21 @@ public final class ReaderView: NSView {
         delegate?.readerView(self, didShow: state)
     }
 
+    private func reportImagePage(_ u: PageUnit, total: Int) {
+        let shown = current.pages.filter { !$0.isBlank }.compactMap(\.info)
+        guard let first = shown.map(\.offset).min(), let end = shown.map(\.end).max() else { return }
+        let state = ReaderPageState(
+            spine: 0, pageInChapter: first, pagesInChapter: total, pagesShown: shown.count, endOffset: end, sourcePage: first + 1,
+            globalPage: first + 1, totalPages: total, position: BookPosition(spine: 0, offset: first, fraction: Double(first) / Double(max(total, 1))),
+            isAtStart: previousTarget(before: u) == nil, isAtEnd: nextTarget(after: u) == nil)
+        lastState = state
+        stateSerial += 1
+        delegate?.readerView(self, didShow: state)
+    }
+
     private func startCounting() {
         countingTask?.cancel()
+        if let images { counts = [0: images.pageCount]; return }
         guard let book, let root else { return }
         let key = layoutKey
         let css = self.css
@@ -721,7 +848,9 @@ public final class ReaderView: NSView {
         guard let u = slot.unit, let start = slot.pages.first?.info?.offset else { return false }
         let range = start ..< max(endOffset(slot) ?? start, start + 1)
         let has = (bookmarks[u.spine] ?? []).contains { range.contains($0) }
-        let rightmost = slot.pages.count == 2 && spineOnLeft ? 1 : 0
+        var rightmost = slot.pages.count == 2 && spineOnLeft ? 1 : 0
+        // PDF 的那一邊可能沒有紙（封面自己一頁）：畫在另一頁
+        if images != nil, slot.pages.count == 2, slot.pages[rightmost].isBlank { rightmost = 1 - rightmost }
         var changed = false
         for (i, page) in slot.pages.enumerated() where page.hasRibbon != (has && i == rightmost) {
             page.hasRibbon = has && i == rightmost
@@ -732,7 +861,8 @@ public final class ReaderView: NSView {
 
     /// 這一點是不是在書頁的文字區裡（那裡的滑鼠交給書頁，用來選字）
     func isOverText(_ p: CGPoint) -> Bool {
-        current.pages.contains { page in
+        guard images == nil else { return false }
+        return current.pages.contains { page in
             !page.isBlank && page.textRect.offsetBy(dx: page.frame.minX, dy: page.frame.minY).contains(p)
         }
     }
@@ -807,7 +937,7 @@ public final class ReaderView: NSView {
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         ctx.scaleBy(x: scale, y: scale)
-        ctx.setFillColor(paperColor.cgColor)
+        ctx.setFillColor(stageColor.cgColor)
         ctx.fill(CGRect(origin: .zero, size: size))
         for page in current.pages {
             guard let img = await page.snapshot() else { continue }
@@ -817,9 +947,22 @@ public final class ReaderView: NSView {
         return ctx.makeImage()
     }
 
+    public override func magnify(with event: NSEvent) {
+        if canZoom { pinched(event) } else { super.magnify(with: event) }
+    }
+
+    public override func smartMagnify(with event: NSEvent) {
+        if canZoom { doubleTapped(event) } else { super.smartMagnify(with: event) }
+    }
+
     /// 換到不同解析度的螢幕：書頁圖要重拍
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        if images != nil {
+            // 書頁圖是照螢幕的解析度畫的：重畫
+            scheduleRelayout(force: true)
+            return
+        }
         for slot in [current, next, previous] {
             slot.forgetTextures()
             if slot.isReady, effectiveStyle == .curl { captureTextures(slot) }

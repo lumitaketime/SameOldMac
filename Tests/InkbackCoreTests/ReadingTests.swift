@@ -232,3 +232,29 @@ final class FileCollectorTests: XCTestCase {
         XCTAssertTrue(FileCollector([]).isEmpty)
     }
 }
+
+final class PageBookTests: XCTestCase {
+    func testBook() {
+        let b = PageBook.book(title: "老書", author: "", outline: [.init(title: "第一章", level: 0, page: 4), .init(title: "一", level: 1, page: 6)], rightToLeft: true)
+        XCTAssertEqual(b.title, "老書")
+        XCTAssertEqual(b.pageProgression, .rtl)
+        XCTAssertEqual(b.spine.count, 1)
+        XCTAssertEqual(b.toc.map { PageBook.page(fragment: $0.fragment) }, [4, 6])
+        XCTAssertNil(PageBook.page(fragment: "chapter"))
+    }
+
+    func testSearch() {
+        let pages = ["子曰學而時習之", "", "不亦說乎。子曰：巧言令色", "子曰"]
+        let r = PageBook.search("子曰", pageCount: pages.count) { pages[$0] }
+        XCTAssertEqual(r.hits.map(\.start), [0, 2, 3])
+        XCTAssertEqual(r.hits.map(\.id), [0, 1, 2])
+        XCTAssertFalse(r.truncated)
+        XCTAssertTrue(PageBook.search("子曰", pageCount: pages.count, limit: 2) { pages[$0] }.truncated)
+        XCTAssertTrue(PageBook.search(" ", pageCount: pages.count) { pages[$0] }.hits.isEmpty)
+    }
+
+    func testOptionsRoundTrip() throws {
+        let o = PageBookOptions(rightToLeft: true, firstPageAlone: false)
+        XCTAssertEqual(try JSONDecoder().decode(PageBookOptions.self, from: JSONEncoder().encode(o)), o)
+    }
+}

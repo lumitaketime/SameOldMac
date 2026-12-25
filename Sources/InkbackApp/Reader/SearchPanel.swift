@@ -5,6 +5,8 @@ import ReaderKit
 /// 全書搜尋：輸入就開始找，結果照書的順序列出前後文
 struct SearchPanel: View {
     @Bindable var session: ReaderSession
+    /// 沒有文字的 PDF：轉成文字書
+    var convert: () -> Void = {}
     @FocusState private var focused: Bool
 
     private var hits: [SearchHit] { session.searchResult?.hits ?? [] }
@@ -42,14 +44,20 @@ struct SearchPanel: View {
 
     private var status: String {
         if session.isSearching { return "搜尋中…" }
-        guard let r = session.searchResult else { return " " }
+        guard let r = session.searchResult, !noText else { return " " }
         return r.truncated ? "只列出前 \(r.hits.count) 筆" : "找到 \(r.hits.count) 筆"
     }
+
+    /// 掃描的 PDF 只有圖片，沒有文字可以找
+    private var noText: Bool { session.isPDF && session.hasNoText }
 
     private var results: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                if session.searchResult != nil, hits.isEmpty, !session.isSearching {
+                if session.searchResult != nil, noText {
+                    PanelMessage(symbol: "doc.viewfinder", title: "這份 PDF 只有圖片，沒有文字", detail: "轉成文字書之後，就能搜尋、畫螢光筆和換字型。")
+                    Button("轉成文字書…", action: convert).padding(.top, 10)
+                } else if session.searchResult != nil, hits.isEmpty, !session.isSearching {
                     PanelMessage(symbol: "magnifyingglass", title: "找不到「\(session.searchResult?.query ?? "")」", detail: "換短一點的詞試試看。")
                 }
                 LazyVStack(alignment: .leading, spacing: 0) {

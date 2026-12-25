@@ -33,6 +33,11 @@ public struct PageInfo: Decodable, Equatable, Sendable {
     public let totalChars: Int
     /// Inkback 做的書：這一頁開頭的段落在原書第幾頁
     public let source: Int?
+
+    init(count: Int, page: Int, offset: Int, end: Int, source: Int?) {
+        (self.count, self.page, self.offset, self.end, self.source) = (count, page, offset, end, source)
+        (vertical, axis, totalChars) = (false, "x", count)
+    }
 }
 
 /// 書頁上的一段標記：螢光筆，或搜尋跳過去的字（id 是空的）
@@ -99,10 +104,18 @@ final class PageWebView: WKWebView {
     }
 }
 
-/// 一頁：紙色底，中間是排好版的 WKWebView（四周的留白就是邊界）
+/// 一頁。EPUB：紙色底，中間是排好版的 WKWebView（四周的留白就是邊界）；PDF：畫好的書頁圖填滿整頁。
 @MainActor
 final class BookPageView: NSView, WKNavigationDelegate {
-    let webView: PageWebView
+    /// 用到才建立：PDF 的書頁不需要網頁
+    private(set) lazy var webView: PageWebView = makeWebView()
+    private var hasWebView = false
+    private let configuration: WKWebViewConfiguration
+    /// PDF 的書頁圖
+    private(set) var pageImage: CGImage?
+    /// 這一頁紙的顏色（翻過去時單頁模式的背面）
+    private(set) var pagePaper: SIMD4<Float>?
+    private var imageLayer: CALayer?
     weak var delegate: BookPageViewDelegate?
 
     private(set) var chapterURL: URL?
@@ -135,25 +148,33 @@ final class BookPageView: NSView, WKNavigationDelegate {
     var paperColor: NSColor = .white {
         didSet {
             layer?.backgroundColor = paperColor.cgColor
-            webView.underPageBackgroundColor = paperColor
+            if hasWebView { webView.underPageBackgroundColor = paperColor }
         }
     }
 
     init(configuration: WKWebViewConfiguration, world: WKContentWorld) {
-        webView = PageWebView(frame: .zero, configuration: configuration)
+        self.configuration = configuration
         self.world = world
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = paperColor.cgColor
-        webView.navigationDelegate = self
-        webView.allowsBackForwardNavigationGestures = false
-        webView.allowsMagnification = false
-        webView.allowsLinkPreview = false
-        webView.underPageBackgroundColor = paperColor
-        webView.alphaValue = 0
-        addSubview(webView)
         ribbonView.isHidden = true
         addSubview(ribbonView)
+    }
+
+    private func makeWebView() -> PageWebView {
+        let v = PageWebView(frame: textRect.integral, configuration: configuration)
+        v.navigationDelegate = self
+        v.allowsBackForwardNavigationGestures = false
+        v.allowsMagnification = false
+        v.allowsLinkPreview = false
+        v.underPageBackgroundColor = paperColor
+        v.alphaValue = 0
+        v.isHidden = isBlank
+        // 緞帶要在最上面
+        addSubview(v, positioned: .below, relativeTo: ribbonView)
+        hasWebView = true
+        return v
     }
 
     @available(*, unavailable)
@@ -163,14 +184,50 @@ final class BookPageView: NSView, WKNavigationDelegate {
 
     override func layout() {
         super.layout()
-        webView.frame = textRect.integral
+        if hasWebView { webView.frame = textRect.integral }
+        if let imageLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            imageLayer.frame = bounds
+            CATransaction.commit()
+        }
         ribbonView.frame = RibbonView.frame(in: bounds)
     }
 
     func setBlank(_ blank: Bool) {
         isBlank = blank
-        webView.isHidden = blank
+        if hasWebView { webView.isHidden = blank }
+        if blank, pageImage != nil { setImage(nil) }
     }
+
+    // MARK: - PDF 的書頁
+
+    /// 準備顯示一張書頁圖；exists 是 false：這一邊沒有紙，只看得到桌面
+    func prepareImage(exists: Bool, info: PageInfo) {
+        isBlank = !exists
+        spine = 0
+        self.info = info
+        if !exists { setImage(nil) }
+    }
+
+    func setImage(_ image: CGImage?) {
+        pageImage = image
+        pagePaper = image.flatMap(PagePainter.paperColor)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if imageLayer == nil, image != nil {
+            let l = CALayer()
+            l.contentsGravity = .resize
+            l.zPosition = -1
+            layer?.insertSublayer(l, at: 0)
+            l.frame = bounds
+            imageLayer = l
+        }
+        imageLayer?.contents = image
+        CATransaction.commit()
+    }
+
+    private var showsImages: Bool { !hasWebView }
 
     /// 載入一章；已經載入同一章就直接回傳
     func load(spine: Int, url: URL, readAccess: URL) async -> Bool {
@@ -225,7 +282,8 @@ final class BookPageView: NSView, WKNavigationDelegate {
 
     /// 有沒有套用閱讀器的樣式並分頁（自動測試用）
     func isStyled() async -> Bool {
-        await call("return (window.inkback && window.inkback.styled()) ? '1' : null;") != nil
+        if showsImages { return pageImage != nil }
+        return await call("return (window.inkback && window.inkback.styled()) ? '1' : null;") != nil
     }
 
     /// 樣式或大小變了，下一次 apply 一定重新分頁
@@ -235,7 +293,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
 
     /// 換上這一章的標記；已經是這一版就不動
     func setMarks(_ marks: [PageMark], revision: Int) async {
-        guard info != nil, marksRevision != revision else { return }
+        guard hasWebView, info != nil, marksRevision != revision else { return }
         let token = loadToken
         let done = await call("return window.inkback ? window.inkback.setMarks(list) : null;", ["list": marks.map(\.jsValue)])
         guard token == loadToken else { return }
@@ -257,11 +315,13 @@ final class BookPageView: NSView, WKNavigationDelegate {
     }
 
     func clearSelection() async {
+        guard hasWebView else { return }
         _ = await call("return window.inkback ? window.inkback.clearSelection() : null;")
     }
 
     /// 等畫面真的畫好（兩個 animation frame）
     func waitForPaint() async {
+        guard hasWebView else { return }
         _ = await call("await Promise.race([new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise(r => setTimeout(r, 400))]); return '{}';")
     }
 
@@ -270,8 +330,9 @@ final class BookPageView: NSView, WKNavigationDelegate {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let size = bounds.size
         guard size.width > 0, size.height > 0 else { return nil }
+        if showsImages, !hasRibbon, let pageImage { return pageImage }
         var webImage: CGImage?
-        if !isBlank, info != nil {
+        if hasWebView, !isBlank, info != nil {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = true
             let image: NSImage? = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
@@ -292,6 +353,7 @@ final class BookPageView: NSView, WKNavigationDelegate {
             // CGContext 的原點在左下；這個 view 是上下翻轉的
             ctx.draw(img, in: CGRect(x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height))
         }
+        if let pageImage { ctx.draw(pageImage, in: CGRect(origin: .zero, size: size)) }
         if hasRibbon {
             let r = ribbonView.frame
             ctx.translateBy(x: r.minX, y: size.height - r.minY)

@@ -10,15 +10,18 @@ struct NotesPanel: View {
     private var notes: ReadingNotes { session.notes }
 
     var body: some View {
-        SidePanel(session: session, title: "筆記") {
-            Picker("", selection: $showBookmarks) {
-                Text("螢光筆與筆記（\(notes.highlights.count)）").tag(false)
-                Text("書籤（\(notes.bookmarks.count)）").tag(true)
+        SidePanel(session: session, title: session.isPDF ? "書籤" : "筆記") {
+            // PDF 的書頁是圖片，選不到字，只有書籤
+            if !session.isPDF {
+                Picker("", selection: $showBookmarks) {
+                    Text("螢光筆與筆記（\(notes.highlights.count)）").tag(false)
+                    Text("書籤（\(notes.bookmarks.count)）").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -26,7 +29,7 @@ struct NotesPanel: View {
                 }
             }
         }
-        .onAppear { showBookmarks = notes.highlights.isEmpty && !notes.bookmarks.isEmpty }
+        .onAppear { showBookmarks = session.isPDF || notes.highlights.isEmpty && !notes.bookmarks.isEmpty }
     }
 
     @ViewBuilder
@@ -43,7 +46,7 @@ struct NotesPanel: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "bookmark.fill").font(.system(size: 11)).foregroundStyle(.red)
-                    Text(b.excerpt.isEmpty ? "（圖片頁）" : b.excerpt).lineLimit(2)
+                    Text(b.excerpt.isEmpty ? (session.isPDF ? "第 \(b.offset + 1) 頁" : "（圖片頁）") : b.excerpt).lineLimit(2)
                 }
             }
         }

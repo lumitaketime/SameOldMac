@@ -48,12 +48,11 @@ public enum AIPrograms {
             case .claude:
                 let r = output(program, ["auth", "status", "--json"])
                 guard AIJSON.object(in: r.text).flatMap(AIJSON.dictionary)?["loggedIn"] as? Bool == true else { return .signedOut }
-                return .ready(models: claudeModels, detail: p.programName)
+                return .ready(models: claudeModels(), detail: p.programName)
             case .chatgpt:
                 let t = output(program, ["login", "status"]).text.lowercased()
                 guard t.contains("logged in"), !t.contains("not logged in") else { return .signedOut }
-                let cache = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".codex/models_cache.json")
-                return .ready(models: codexModels((try? Data(contentsOf: cache)) ?? Data()), detail: p.programName)
+                return .ready(models: savedCodexModels(), detail: p.programName)
             case .gemini:
                 let list = geminiModels(output(program, ["models"], timeout: 30).text)
                 return list.isEmpty ? .signedOut : .ready(models: list, detail: p.programName)
@@ -88,20 +87,44 @@ public enum AIPrograms {
             return LocalAI(choice: c, server: found.server)
         }
         guard let program = locate(choice.provider) else { throw AIError.notInstalled(choice.provider) }
-        return CommandLineAI(choice: choice, program: program)
+        var c = choice
+        // 選「預設」：指名用清單上的第一個，畫面上才說得出是哪一個模型
+        if c.provider == .chatgpt, c.model.isEmpty, let first = savedCodexModels().first(where: { !$0.id.isEmpty }) { c.model = first.id }
+        return CommandLineAI(choice: c, program: program)
     }
 
     // MARK: - 模型清單
 
     static let efforts = ["low", "medium", "high"]
 
-    /// Claude Code 的別名永遠指向最新版
-    static let claudeModels = [
-        AIModelOption(id: "opus", name: "Opus", note: "建議", efforts: efforts),
-        AIModelOption(id: "sonnet", name: "Sonnet", note: "較省用量", efforts: efforts),
-        AIModelOption(id: "haiku", name: "Haiku", note: "最快、最省", efforts: efforts),
-        AIModelOption(id: "fable", name: "Fable", note: "能力最強、最耗用量", efforts: efforts),
+    /// 內建的 Claude 清單。有新版時，在 settings.json 的 ai.claude_models 換掉就好。
+    public static let builtInClaude = [
+        AIModelOption(id: "claude-opus-5-6", name: "Claude Opus 5.6", note: "建議", efforts: efforts),
+        AIModelOption(id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", note: "較省用量", efforts: efforts),
+        AIModelOption(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "最快、最省", efforts: efforts),
+        AIModelOption(id: "claude-fable-5-2", name: "Claude Fable 5.2", note: "能力最強、最耗用量", efforts: efforts),
     ]
+
+    /// settings.json 指定的 Claude 模型代號；空的就用內建清單
+    public static var claudeOverride: [String] = []
+
+    static func claudeModels() -> [AIModelOption] {
+        let mine = claudeOverride.filter { !$0.isEmpty }.map { id in
+            builtInClaude.first { $0.id == id } ?? AIModelOption(id: id, name: AIModelNames.name(id, .claude), efforts: efforts)
+        }
+        return (mine.isEmpty ? builtInClaude : mine) + [AIModelOption(id: "opus", name: "最新的 Opus", note: "有新版就自動換", efforts: efforts)]
+    }
+
+    /// 「opus」→「claude-opus-5-6」；不是別名就原樣
+    static func versioned(_ alias: String) -> String {
+        guard AIModelNames.claudeAliases.contains(alias) else { return alias }
+        return builtInClaude.first { $0.id.hasPrefix("claude-\(alias)-") }?.id ?? alias
+    }
+
+    static func savedCodexModels() -> [AIModelOption] {
+        let cache = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".codex/models_cache.json")
+        return codexModels((try? Data(contentsOf: cache)) ?? Data())
+    }
 
     /// Codex 自己存的清單（~/.codex/models_cache.json）
     static func codexModels(_ data: Data) -> [AIModelOption] {
@@ -116,7 +139,7 @@ public enum AIPrograms {
             let sees = (m["input_modalities"] as? [String])?.contains("image") ?? true
             return AIModelOption(id: slug, name: m["display_name"] as? String ?? slug, efforts: levels, seesImages: sees)
         }
-        return [AIModelOption(id: "", name: "預設", note: "由 ChatGPT 決定", efforts: efforts)] + models
+        return [AIModelOption(id: "", name: "預設", note: models.first.map { "目前是 \($0.name)" } ?? "由 ChatGPT 決定", efforts: efforts)] + models
     }
 
     /// `agy models` 的輸出：每行「代號<Tab>名稱」，代號結尾是思考程度

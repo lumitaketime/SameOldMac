@@ -1,7 +1,7 @@
 import SwiftUI
 import InkbackCore
 
-/// 設定 → AI：四個來源的狀態、新書預設要不要用
+/// 設定 → AI：四個來源的狀態與模型、新書和翻譯預設用哪一個
 struct AISettingsView: View {
     @Environment(AIStore.self) private var ai
 
@@ -23,6 +23,9 @@ struct AISettingsView: View {
             AIChoiceRow(stage: .scan, choice: $ai.settings.plan.scan)
             AIChoiceRow(stage: .proof, choice: $ai.settings.plan.proof)
 
+            Text("翻譯預設").font(.headline)
+            AIChoiceRow(name: "翻譯", hint: "不使用：簡體和繁體互換只在這台 Mac 上做；其他語言要翻譯時再選", needsImage: false, choice: $ai.settings.translate)
+
             HStack {
                 Text("本機模型的位址")
                 TextField("", text: $ai.settings.localServer, prompt: Text("留空：自動找 LM Studio 和 Ollama"))
@@ -35,7 +38,8 @@ struct AISettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(22)
-        .frame(width: 640)
+        .frame(width: 680)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { ai.refresh() }
     }
 
@@ -43,10 +47,21 @@ struct AISettingsView: View {
         HStack(spacing: 10) {
             Circle().fill(ai.states[p]?.isReady == true ? Color.green : Color.primary.opacity(0.2)).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(p.name)
-                Text(status(p)).font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(p.name)
+                    if ai.states[p]?.isReady == true { Text("目前使用 \(ai.current(p).modelName)").foregroundStyle(.secondary) }
+                }
+                Text(status(p)).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                if let a = ai.answers[p] { Text(a.text).font(.callout).foregroundStyle(a.isGood ? Color.green : Color.red).lineLimit(3) }
             }
             Spacer()
+            if ai.states[p]?.isReady == true {
+                if ai.asking.contains(p) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("試問一句") { ai.ask(p) }.help("真的問一句很短的話，確認現在回答的是哪一個模型（會用掉一點點用量）")
+                }
+            }
             AIActionButton(provider: p)
         }
         .padding(.horizontal, 14)
@@ -58,7 +73,10 @@ struct AISettingsView: View {
         case .none: return "正在檢查…"
         case .missing: return p == .local ? "LM Studio 或 Ollama 沒有打開" : "還沒安裝 \(p.programName)"
         case .signedOut: return "已安裝 \(p.programName)，還沒登入"
-        case .ready(let models, let detail): return p == .local ? "\(detail)：\(models.count) 個模型" : "可以使用（\(detail)）"
+        case .ready(let models, let detail):
+            let names = models.filter { !$0.id.isEmpty && $0.id != "opus" }.map(\.name)
+            if names.isEmpty { return p == .local ? "\(detail)：還沒有模型" : "可以使用（\(detail)）" }
+            return "\(detail)：" + names.prefix(5).joined(separator: "、") + (names.count > 5 ? "…共 \(names.count) 個" : "")
         }
     }
 }

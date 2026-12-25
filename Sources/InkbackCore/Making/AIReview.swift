@@ -80,24 +80,29 @@ extension MakeProject {
         return RuleReviewer.merge(loadPatches(), with: unique)
     }
 
-    /// 大模型改了幾處、還有幾處等使用者決定、用了多少 token
-    public func aiSummary(_ i: Info) -> (applied: Int, pending: Int, usage: AIUsage) {
+    /// 大模型改了幾處、還有幾處等使用者決定、用了多少 token、是哪些模型
+    public func aiSummary(_ i: Info) -> (applied: Int, pending: Int, usage: AIUsage, models: [String]) {
         let all = loadPatches()
         let human = Set(all.filter { $0.source == .human }.map(\.lineKey))
         let ai = all.filter { $0.isAI && !human.contains($0.lineKey) }
-        var usage = AIUsage()
-        for p in i.pages ?? 1 ... 1 {
-            if let s: AIScanPage = loadAI(.scan, p) { usage = usage + s.usage }
-            if let s: AIProofPage = loadAI(.proof, p) { usage = usage + s.usage }
+        var usage = AIUsage(), models: [String] = []
+        func add(_ c: AIChoice, _ u: AIUsage) {
+            usage = usage + u
+            if !models.contains(c.label) { models.append(c.label) }
         }
-        return (ai.filter(\.applies).count, ai.filter { $0.status == .pending }.count, usage)
+        for p in i.pages ?? 1 ... 1 {
+            if let s: AIScanPage = loadAI(.scan, p) { add(s.choice, s.usage) }
+            if let s: AIProofPage = loadAI(.proof, p) { add(s.choice, s.usage) }
+        }
+        return (ai.filter(\.applies).count, ai.filter { $0.status == .pending }.count, usage, models)
     }
 
-    /// 「AI 改了 23 處，5 處等你確認（用了 12.8 萬 token）」；沒用過大模型就是 nil
+    /// 「Claude Opus 5.6 改了 23 處，5 處等你確認（用了 12.8 萬 token）」；沒用過大模型就是 nil
     public func aiMessage(_ i: Info) -> String? {
         guard AIStage.allCases.contains(where: { finishedAI($0, i) > 0 }) else { return nil }
         let s = aiSummary(i)
-        return "AI 改了 \(s.applied) 處" + (s.pending > 0 ? "，\(s.pending) 處等你確認" : "") + (s.usage.total > 0 ? "（用了 \(s.usage.text)）" : "")
+        return "\(s.models.joined(separator: "、")) 改了 \(s.applied) 處" + (s.pending > 0 ? "，\(s.pending) 處等你確認" : "")
+            + (s.usage.total > 0 ? "（用了 \(s.usage.text)）" : "")
     }
 }
 
@@ -197,20 +202,7 @@ enum AIReviewRules {
 
 /// 請大模型看圖核對、糾錯。每頁做完就存檔，中斷後從沒做過的頁繼續。
 public final class AIReviewer: @unchecked Sendable {
-    /// 一次的結果。error 不是 nil：做到一半停下來了，已經做好的會保留。
-    public struct Report: Sendable {
-        public var error: AIError?
-        /// 一直答錯而跳過的頁數
-        public var skipped = 0
-        public var done = 0
-        public var total = 0
-
-        /// 沒有全部做完的原因；都做完是 nil
-        public func problem(_ stage: AIStage) -> String? {
-            if let error { return "\(stage.name)做到 \(done)／\(total) 頁停下來：\(error.localizedDescription)" }
-            return skipped > 0 ? "\(stage.name)有 \(skipped) 頁 AI 答不好，先跳過了" : nil
-        }
-    }
+    public typealias Report = AIBatchReport
 
     let project: MakeProject
     let source: PageSource
@@ -219,24 +211,16 @@ public final class AIReviewer: @unchecked Sendable {
     var batchCharacters = 1500
     /// 重試前等多久（秒）
     var retryDelays: [Double] = [2, 10]
-    private let lock = NSLock()
-    private var stopped = false
+    private let runner: AIBatchRunner
 
     public init(project: MakeProject, source: PageSource, service: AIService) {
         self.project = project
         self.source = source
         self.service = service
+        runner = AIBatchRunner(service)
     }
 
-    public func cancel() {
-        lock.lock(); stopped = true; lock.unlock()
-        service.cancel()
-    }
-
-    private var isCancelled: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return stopped
-    }
+    public func cancel() { runner.cancel() }
 
     /// 做一個步驟。progress 回報（做好的頁數、總頁數）。只有被停止時才丟出錯誤。
     public func run(_ stage: AIStage, info: MakeProject.Info, progress: @escaping @Sendable (Int, Int) -> Void) throws -> Report {
@@ -271,50 +255,8 @@ public final class AIReviewer: @unchecked Sendable {
 
     private func work(_ jobs: [[ScanPage]], done start: Int, total: Int, _ progress: @escaping @Sendable (Int, Int) -> Void,
                       _ body: @escaping ([ScanPage]) throws -> Void) throws -> Report {
-        progress(start, total)
-        let state = NSLock()
-        var next = 0, done = start, report = Report(), failures = 0
-        DispatchQueue.concurrentPerform(iterations: max(1, min(service.parallel, jobs.count))) { _ in
-            while !self.isCancelled {
-                state.lock()
-                guard next < jobs.count, report.error == nil else { state.unlock(); return }
-                let job = jobs[next]
-                next += 1
-                state.unlock()
-                do {
-                    try self.retrying { try body(job) }
-                    state.lock(); failures = 0; done += job.count; let n = done; state.unlock()
-                    progress(n, total)
-                } catch {
-                    let e = error as? AIError ?? .failed(self.service.choice.provider, error.localizedDescription)
-                    state.lock()
-                    failures += 1
-                    // 偶爾一頁答不好就跳過；連著三次，或是沒登入、用量到上限這種問題，就停下來
-                    if e.isWorthRetrying, e != .network(self.service.choice.provider), failures < 3 {
-                        report.skipped += job.count
-                    } else if report.error == nil {
-                        report.error = e
-                    }
-                    state.unlock()
-                }
-            }
-        }
-        if isCancelled { throw MakeError.cancelled }
-        report.done = done
-        report.total = total
-        // 全部都沒做成：不能只說「跳過」
-        if report.error == nil, report.skipped > 0, done == start { report.error = .badAnswer(service.choice.provider) }
-        return report
-    }
-
-    private func retrying(_ body: () throws -> Void) throws {
-        for delay in retryDelays {
-            do { return try body() } catch let e as AIError where e.isWorthRetrying && !isCancelled {
-                let end = Date().addingTimeInterval(delay)
-                while Date() < end, !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
-            }
-        }
-        try body()
+        runner.retryDelays = retryDelays
+        return try runner.run(jobs, size: \.count, done: start, total: total, progress, body)
     }
 
     // MARK: - 看圖核對
@@ -336,7 +278,7 @@ public final class AIReviewer: @unchecked Sendable {
         }
         // 漏答太多行：重問
         guard Double(lines.count) >= 0.8 * Double(page.lines.count) else { throw AIError.badAnswer(service.choice.provider) }
-        try project.saveAI(.scan, page.page, AIScanPage(page: page.page, choice: service.choice, lines: lines.sorted { $0.key < $1.key }.map(\.value), usage: reply.usage))
+        try project.saveAI(.scan, page.page, AIScanPage(page: page.page, choice: service.choice.answered(by: reply.model), lines: lines.sorted { $0.key < $1.key }.map(\.value), usage: reply.usage))
     }
 
     // MARK: - 糾錯
@@ -372,7 +314,7 @@ public final class AIReviewer: @unchecked Sendable {
         }
         for (i, p) in pages.enumerated() {
             // 用量記在這一批的第一頁
-            try project.saveAI(.proof, p.page, AIProofPage(page: p.page, choice: service.choice, fixes: fixes[p.page] ?? [], usage: i == 0 ? reply.usage : AIUsage()))
+            try project.saveAI(.proof, p.page, AIProofPage(page: p.page, choice: service.choice.answered(by: reply.model), fixes: fixes[p.page] ?? [], usage: i == 0 ? reply.usage : AIUsage()))
         }
     }
 }

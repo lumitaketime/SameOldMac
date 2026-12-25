@@ -53,7 +53,9 @@ public final class CommandLineAI: AIService, @unchecked Sendable {
             let said = AIError.classify(choice.provider, String(decoding: result.output.suffix(2000), as: UTF8.self))
             throw said == .network(choice.provider) ? said : AIError.timedOut(choice.provider)
         }
-        return try Self.parse(choice.provider, output: result.output, errors: result.errors, code: result.code, needsImage: request.image != nil)
+        let reply = try Self.parse(choice.provider, output: result.output, errors: result.errors, code: result.code, needsImage: request.image != nil)
+        AIModelNames.remember(choice.provider, asked: choice.model, real: reply.model)
+        return reply
     }
 
     // MARK: - 參數
@@ -139,12 +141,17 @@ public final class CommandLineAI: AIService, @unchecked Sendable {
         var text = ""
         var failure: String?
         var sawImage = p != .gemini
+        var model: String?
+        /// 程式出錯時自己補的訊息，模型寫成「<synthetic>」
+        func note(_ any: Any?) { if let m = any as? String, !m.isEmpty, !m.hasPrefix("<") { model = m } }
         func int(_ d: [String: Any], _ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
 
         for e in events {
             switch p {
             case .claude:
                 if e["type"] as? String == "system", e["subtype"] as? String == "api_retry", let why = e["error"] as? String { failure = why }
+                if e["type"] as? String == "system", e["subtype"] as? String == "init" { note(e["model"]) }
+                if e["type"] as? String == "assistant" { note((e["message"] as? [String: Any])?["model"]) }
                 guard e["type"] as? String == "result" else { continue }
                 failure = nil
                 text = e["result"] as? String ?? ""
@@ -159,6 +166,7 @@ public final class CommandLineAI: AIService, @unchecked Sendable {
                 }
             case .chatgpt:
                 let item = e["item"] as? [String: Any]
+                note(e["model"])
                 switch e["type"] as? String {
                 case "item.completed" where item?["type"] as? String == "agent_message":
                     text = item?["text"] as? String ?? text
@@ -172,6 +180,7 @@ public final class CommandLineAI: AIService, @unchecked Sendable {
                 default: break
                 }
             case .gemini:
+                note(e["model"] ?? (e["result"] as? [String: Any])?["model"])
                 switch e["event"] as? String {
                 case "step_update":
                     let step = e["step_update"] as? [String: Any]
@@ -192,8 +201,8 @@ public final class CommandLineAI: AIService, @unchecked Sendable {
             }
         }
         if let failure { throw AIError.classify(p, failure) }
-        if let answer, let d = try? JSONSerialization.data(withJSONObject: answer), needsImage == false || sawImage { return AIReply(json: d, usage: usage) }
-        if let d = AIJSON.object(in: text), needsImage == false || sawImage { return AIReply(json: d, usage: usage) }
+        if let answer, let d = try? JSONSerialization.data(withJSONObject: answer), needsImage == false || sawImage { return AIReply(json: d, usage: usage, model: model) }
+        if let d = AIJSON.object(in: text), needsImage == false || sawImage { return AIReply(json: d, usage: usage, model: model) }
         if events.isEmpty || code != 0 {
             // 沒有正常開始：訊息在錯誤輸出，或直接印在輸出
             let said = [errors, output].map { String(decoding: $0.suffix(3000), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }

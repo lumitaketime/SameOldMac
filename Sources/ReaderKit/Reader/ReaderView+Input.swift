@@ -20,7 +20,7 @@ struct EdgeDrag {
     var direction: TurnDirection = .next
 }
 
-/// 蓋在書頁上的透明層：只有頁緣（靠外側 20% 頁寬、文字以外的留白）接收滑鼠，其他位置交給書頁（選字、點連結）。
+/// 蓋在書頁上的透明層。PDF 的書頁是圖，整頁都可以按住拖曳。EPUB 只有頁緣（靠外側 20% 頁寬、文字以外的留白）接收滑鼠，其他位置交給書頁（選字、點連結）。
 /// 在頁緣的文字上點一下一樣會翻頁（書頁回報點擊，見 pageView(_:didTapAt:)）。
 @MainActor
 final class EdgeOverlayView: NSView {
@@ -35,12 +35,15 @@ final class EdgeOverlayView: NSView {
 
     func isInHotZone(_ p: CGPoint) -> Bool {
         let z = zoneWidth
-        return z > 0 && (p.x < z || p.x > bounds.width - z)
+        guard z > 0, let r = reader?.geometry.pageRects, let left = r.first?.minX, let right = r.last?.maxX else { return false }
+        return p.x < left + z || p.x > right - z
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = convert(point, from: superview)
-        guard bounds.contains(p), reader?.book != nil, isInHotZone(p), reader?.isOverText(p) != true else { return nil }
+        guard bounds.contains(p), let reader, reader.book != nil else { return nil }
+        if reader.images != nil { return self }
+        guard isInHotZone(p), !reader.isOverText(p) else { return nil }
         return self
     }
 
@@ -55,7 +58,7 @@ final class EdgeOverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        reader?.edgeMouseUp(convert(event.locationInWindow, from: nil))
+        reader?.edgeMouseUp(convert(event.locationInWindow, from: nil), clicks: event.clickCount)
     }
 }
 
@@ -92,13 +95,22 @@ extension ReaderView {
     // MARK: - 鍵盤
 
     func handleKey(_ e: NSEvent) -> NSEvent? {
-        guard keyboardEnabled, let window, e.window === window, book != nil else { return e }
+        guard keyboardEnabled, capturesKeys, let window, e.window === window, book != nil else { return e }
         // 正在輸入文字時不攔
         if window.firstResponder is NSText { return e }
         let mods = e.modifierFlags.intersection([.command, .option, .control])
         if mods == [.command] {
-            // ⌘＋／⌘－（美式鍵盤的 ⌘= 也算放大）
+            // ⌘＋／⌘－（美式鍵盤的 ⌘= 也算放大）：EPUB 改字級，PDF 放大書頁
             switch e.charactersIgnoringModifiers {
+            case "=" where canZoom, "+" where canZoom:
+                zoom(by: 1.3)
+                return nil
+            case "-" where canZoom, "_" where canZoom:
+                zoom(by: 1 / 1.3)
+                return nil
+            case "0" where canZoom:
+                endZoom()
+                return nil
             case "=", "+":
                 delegate?.readerView(self, changeFontSizeBy: 1)
                 return nil
@@ -112,6 +124,7 @@ extension ReaderView {
         if !mods.isEmpty { return e }
         let forwardOnRight = spineOnLeft
         switch e.keyCode {
+        case 53 where isZoomed: endZoom()                             // Esc
         case 123: turn(forwardOnRight ? .previous : .next)            // ←
         case 124: turn(forwardOnRight ? .next : .previous)            // →
         case 125, 121: turn(.next)                                    // ↓、Page Down
@@ -129,6 +142,13 @@ extension ReaderView {
         guard keyboardEnabled, let window, e.window === window, book != nil else { return e }
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p) else { return e }
+
+        // 放大時：捲動是移動書頁
+        if let zoomView {
+            let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
+            zoomView.pan(dx: e.scrollingDeltaX * k, dy: e.scrollingDeltaY * k)
+            return nil
+        }
 
         // 手指離開後的慣性捲動一律不理會
         if !e.momentumPhase.isEmpty { return gesture.tracking || gesture.active ? nil : e }
@@ -220,20 +240,35 @@ extension ReaderView {
     func edgeMouseDragged(_ p: CGPoint) {
         let dx = p.x - drag.start.x, dy = p.y - drag.start.y
         if !drag.dragging {
-            guard hypot(dx, dy) >= CGFloat(turnSettings.clickSlop) else { return }
+            if images != nil {
+                // 整頁都能拖：看往哪一邊拖決定翻的方向
+                guard abs(dx) >= CGFloat(turnSettings.clickSlop) else { return }
+                drag.direction = (dx < 0) == spineOnLeft ? .next : .previous
+            } else {
+                guard hypot(dx, dy) >= CGFloat(turnSettings.clickSlop) else { return }
+            }
             drag.dragging = true
             // 靠近上下角就當成抓住頁角，紙會斜著捲
+            let page = geometry.pageRects[0]
             var y = drag.start.y
-            if y > bounds.height * 0.85 { y = bounds.height } else if y < bounds.height * 0.15 { y = 0 }
+            if y > page.minY + page.height * 0.85 { y = page.maxY } else if y < page.minY + page.height * 0.15 { y = page.minY }
             drag.tracking = trackingBegan(drag.direction, grabY: y)
         }
         guard drag.tracking else { return }
         trackingMoved(dx: dx, dy: dy)
     }
 
-    func edgeMouseUp(_ p: CGPoint) {
+    func edgeMouseUp(_ p: CGPoint, clicks: Int) {
         if !drag.dragging {
-            if CACurrentMediaTime() > ignoreTapsUntil { turn(drag.direction) }
+            if CACurrentMediaTime() > ignoreTapsUntil {
+                if edgeOverlay.isInHotZone(p) {
+                    turn(drag.direction)
+                } else if clicks == 2, canZoom {
+                    zoom(to: 2, around: p)
+                } else {
+                    delegate?.readerViewDidTapCenter(self)
+                }
+            }
         } else if drag.tracking {
             trackingEnded()
         }

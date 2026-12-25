@@ -121,10 +121,36 @@ final class AIConnectionTests: XCTestCase {
         XCTAssertNil(s.plan.scan)
         XCTAssertEqual(s.localServer, "http://x:1")
         s.plan = AIPlan(scan: AIChoice(provider: .gemini, model: "g"))
+        s.translate = AIChoice(provider: .claude, model: "opus")
         try s.save(to: u)
         XCTAssertEqual(AISettings.load(u), s)
         let root = try XCTUnwrap(AIJSON.dictionary(Data(contentsOf: u)))
         XCTAssertEqual((root["reader"] as? [String: Any])?["fontSize"] as? Int, 20)
+    }
+
+    func testOldAliasesBecomeVersions() throws {
+        let u = folder.appendingPathComponent("settings.json")
+        try Data(#"{"ai":{"proof":{"provider":"claude","model":"sonnet"},"scan":{"provider":"chatgpt","model":"gpt-5.3-codex"},"note":"保留"}}"#.utf8).write(to: u)
+        let s = AISettings.load(u)
+        XCTAssertEqual(s.plan.proof?.label, "Claude Sonnet 5.6")
+        XCTAssertEqual(s.plan.scan?.label, "GPT-5.3 Codex")
+        try s.save(to: u)
+        XCTAssertEqual((AIJSON.dictionary(try Data(contentsOf: u))?["ai"] as? [String: Any])?["note"] as? String, "保留")
+    }
+
+    func testModelNames() {
+        for (id, name) in [("claude-opus-5-6", "Claude Opus 5.6"), ("claude-haiku-4-5-20251001", "Claude Haiku 4.5"), ("claude-opus-5-6[1m]", "Claude Opus 5.6")] {
+            XCTAssertEqual(AIModelNames.name(id, .claude), name)
+        }
+        XCTAssertEqual(AIModelNames.name("gemini-3.5-pro-high", .gemini), "Gemini 3.5 Pro High")
+        XCTAssertEqual(AIModelNames.name("", .chatgpt), "ChatGPT 預設模型")
+        XCTAssertEqual(AIChoice(provider: .local, model: "qwen/qwen3-8b").label, "qwen3-8b（本機）")
+        // 選別名：問過一次之後，知道實際是哪一版
+        AIModelNames.forgetAll()
+        XCTAssertEqual(AIChoice(provider: .claude, model: "opus").label, "Claude Opus（最新版）")
+        AIModelNames.remember(.claude, asked: "opus", real: "claude-opus-5-6")
+        XCTAssertEqual(AIChoice(provider: .claude, model: "opus").label, "Claude Opus 5.6")
+        AIModelNames.forgetAll()
     }
 
     // MARK: - 真的執行一支程式
@@ -225,7 +251,7 @@ final class AIReviewTests: XCTestCase {
     }
 
     private func scan(_ old: String, _ new: String, sure: Bool = true) -> [Patch] {
-        let s = AIScanPage(page: 1, choice: AIChoice(provider: .claude, model: "opus"), lines: [.init(block: 0, line: 0, text: new, sure: sure)], usage: AIUsage())
+        let s = AIScanPage(page: 1, choice: AIChoice(provider: .claude, model: "claude-opus-5-6"), lines: [.init(block: 0, line: 0, text: new, sure: sure)], usage: AIUsage())
         return AIReviewRules.patches(s, page([line(old)]))
     }
 
@@ -246,7 +272,7 @@ final class AIReviewTests: XCTestCase {
         XCTAssertEqual(p.map(\.status), [.auto, .auto, .auto])
         XCTAssertEqual(Patch.apply(p, to: "他己經離開了，間他也沒用"), "他已經離開了，問他也沒用。")
         XCTAssertEqual(p[0].source, .vlm)
-        XCTAssertEqual(p[0].model, "Claude（opus）")
+        XCTAssertEqual(p[0].model, "Claude Opus 5.6")
         // 只差空白、全半形：不算
         XCTAssertTrue(scan("第一章　為政", "第一章 為政").isEmpty)
         XCTAssertTrue(scan("好,走吧", "好，走吧").isEmpty)
@@ -310,6 +336,8 @@ final class AIReviewTests: XCTestCase {
     private final class FakeAI: AIService, @unchecked Sendable {
         let choice = AIChoice(provider: .claude, model: "opus")
         let parallel = 2
+        /// 程式回報的實際模型
+        let real = "claude-opus-5-6"
         var truth: [Int: [String]] = [:]
         var failAfter = Int.max
         var failure = AIError.limit(.claude, "")
@@ -331,7 +359,7 @@ final class AIReviewTests: XCTestCase {
                     ["id": Int(l.split(separator: "\t")[0])!, "before": "末", "after": "未", "reason": "形近", "sure": true]
                 }]
             }
-            return AIReply(json: try JSONSerialization.data(withJSONObject: json), usage: AIUsage(input: 100, output: 10))
+            return AIReply(json: try JSONSerialization.data(withJSONObject: json), usage: AIUsage(input: 100, output: 10), model: real)
         }
 
         func cancel() {}
@@ -378,7 +406,7 @@ final class AIReviewTests: XCTestCase {
         let again = try String(contentsOf: p.text, encoding: .utf8)
         XCTAssertTrue(again.contains("苟子說過") && again.contains("我未能送他"))
         XCTAssertEqual(Set(p.loadPatches().map(\.key)).count, p.loadPatches().count, "同一處修改只能有一筆")
-        XCTAssertEqual(p.aiMessage(info), "AI 改了 1 處（用了 330 token）")
+        XCTAssertEqual(p.aiMessage(info), "Claude Opus 5.6 改了 1 處（用了 330 token）")
     }
 
     private func decide(_ p: MakeProject, _ patch: Patch, _ status: Patch.Status) throws {

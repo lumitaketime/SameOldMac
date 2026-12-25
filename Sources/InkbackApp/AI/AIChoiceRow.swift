@@ -3,19 +3,35 @@ import InkbackCore
 
 /// 選一個大模型：哪一家、哪個模型、想多久
 struct AIChoiceRow: View {
-    let stage: AIStage
+    let name: String
+    let hint: String
+    let needsImage: Bool
+    /// 可不可以選「不使用」
+    let canSkip: Bool
     @Binding var choice: AIChoice?
     @Environment(AIStore.self) private var ai
 
-    private var needsImage: Bool { stage == .scan }
+    init(name: String, hint: String, needsImage: Bool, canSkip: Bool = true, choice: Binding<AIChoice?>) {
+        (self.name, self.hint, self.needsImage, self.canSkip) = (name, hint, needsImage, canSkip)
+        _choice = choice
+    }
+
+    init(stage: AIStage, choice: Binding<AIChoice?>) {
+        self.init(name: stage.name, hint: stage == .scan ? "AI 看著書頁圖片，一行一行核對電腦認出來的字" : "AI 只讀文字，從前後文找出認錯的字",
+                  needsImage: stage == .scan, choice: choice)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Text(stage.name).frame(width: 66, alignment: .leading)
+                Text(name).frame(width: 66, alignment: .leading)
                 Picker("", selection: provider) {
-                    Text("不使用").tag(AIProvider?.none)
-                    Divider()
+                    if canSkip {
+                        Text("不使用").tag(AIProvider?.none)
+                        Divider()
+                    } else if choice == nil {
+                        Text("請選擇").tag(AIProvider?.none)
+                    }
                     ForEach(AIProvider.allCases) { Text($0.name).tag(AIProvider?.some($0)) }
                 }
                 .labelsHidden()
@@ -27,13 +43,13 @@ struct AIChoiceRow: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(minWidth: 150, maxWidth: 210)
+                    .frame(minWidth: 170, maxWidth: 230)
                     if !efforts(c).isEmpty {
                         Picker("", selection: effort) {
                             ForEach(efforts(c), id: \.self) { Text("思考：" + AIModelOption.effortName($0)).tag($0) }
                         }
                         .labelsHidden()
-                        .frame(minWidth: 110, maxWidth: 170)
+                        .frame(minWidth: 100, maxWidth: 160)
                     }
                 }
                 Spacer(minLength: 0)
@@ -45,7 +61,7 @@ struct AIChoiceRow: View {
                 } else if let c = choice, ai.states[c.provider] == nil {
                     Text("正在檢查 \(c.provider.name)…").foregroundStyle(.secondary)
                 } else {
-                    Text(stage == .scan ? "AI 看著書頁圖片，一行一行核對電腦認出來的字" : "AI 只讀文字，從前後文找出認錯的字").foregroundStyle(.secondary)
+                    Text(hint).foregroundStyle(.secondary)
                 }
             }
             .font(.callout)
@@ -72,7 +88,7 @@ struct AIChoiceRow: View {
     private func models(_ c: AIChoice) -> [AIModelOption] {
         let list = ai.states[c.provider]?.models ?? []
         if list.contains(where: { $0.id == c.model }) { return list }
-        return [AIModelOption(id: c.model, name: c.model.isEmpty ? "預設" : AIModelOption.shortName(c.model))] + list
+        return [AIModelOption(id: c.model, name: c.modelName)] + list
     }
 
     private func efforts(_ c: AIChoice) -> [String] {

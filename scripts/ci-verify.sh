@@ -34,6 +34,13 @@ main() {
 
   codesign --verify --deep --strict "${APP}"
   echo "::notice title=簽章::$(codesign -dv "${APP}" 2>&1 | grep -E '^(Identifier|Signature)=' | tr '\n' ' ')"
+  if [ ! -f "${APP}/Contents/Resources/AppIcon.icns" ] || [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "${APP}/Contents/Info.plist")" != "AppIcon" ]; then
+    echo "::error title=圖示::App 裡沒有圖示"
+    ls "${APP}/Contents/Resources" || true
+    exit 1
+  fi
+  echo "::notice title=圖示::AppIcon.icns $(stat -f %z "${APP}/Contents/Resources/AppIcon.icns") 位元組"
+
   local archs
   archs=$(lipo -archs "${APP}/Contents/MacOS/Inkback")
   echo "::notice title=架構::${archs}"

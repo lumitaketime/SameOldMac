@@ -22,7 +22,7 @@ struct TOCPanel: View {
             .padding(.bottom, 12)
             Divider()
             if session.toc.isEmpty {
-                Text("這本書沒有目錄。")
+                Text(session.isPDF ? "這份 PDF 沒有目錄。可以用下面的進度條跳頁。" : "這本書沒有目錄。")
                     .foregroundStyle(.secondary)
                     .padding(20)
                 Spacer()

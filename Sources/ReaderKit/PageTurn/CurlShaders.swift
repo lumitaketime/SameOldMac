@@ -18,7 +18,9 @@ enum CurlShaders {
         float show;       // 單頁模式背面透字的程度
         float minShade;
         float edge;       // 紙邊陰影的不透明度
+        float fade;       // 翻過書脊的部分淡成桌面的程度
         float4 paper;
+        float4 desk;
     };
 
     struct QuadUniforms {
@@ -39,6 +41,7 @@ enum CurlShaders {
         float4 position [[position]];
         float2 uv [[centroid_perspective]];   // 在三角形裡面取樣，捲起的邊緣才不會有雜點
         float d [[centroid_perspective]];     // 離捲軸的距離
+        float fromSpine [[centroid_perspective]];   // 捲起後離書脊多遠；負的是翻過去了
     };
 
     struct QuadVertex {
@@ -87,6 +90,7 @@ enum CurlShaders {
         out.position = toClip(s, u.stage, 0.5 - z / 8000.0);
         out.uv = float2(u.dir > 0.0 ? m.x : 1.0 - m.x, m.y);
         out.d = d;
+        out.fromSpine = q.x;
         return out;
     }
 
@@ -114,7 +118,9 @@ enum CurlShaders {
         // 深色的紙變暗看不出來，捲起的地方改用一道微光
         float dark = 1.0 - smoothstep(0.05, 0.35, dot(u.paper.rgb, float3(0.299, 0.587, 0.114)));
         float glow = (u.active > 0.5 && in.d > 0.0) ? 0.13 * dark * sin(phi) : 0.0;
-        return float4(c * shade + glow, 1.0);
+        c = c * shade + glow;
+        if (u.fade > 0.0 && in.fromSpine < 0.0) { c = mix(c, u.desk.rgb, u.fade); }
+        return float4(c, 1.0);
     }
 
     vertex QuadVertex quadVertex(uint id [[vertex_id]], constant QuadUniforms &u [[buffer(1)]]) {

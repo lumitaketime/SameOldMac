@@ -9,22 +9,33 @@ public struct ReaderAppearance: Codable, Equatable, Sendable {
     public var theme: ReaderTheme = .white
     /// 系統是深色模式時一律用夜間
     public var autoNight: Bool = true
-    /// 行距：0 緊、1 中、2 寬
-    public var lineSpacing: Int = 1
-    /// 邊界：0 窄、1 中、2 寬
-    public var margin: Int = 1
+    /// 行距：字高的幾倍
+    public var lineHeight: Double = 1.8
+    /// 左右邊界：頁寬的幾分之幾
+    public var margin: Double = 0.085
     public var turnStyle: PageTurnStyle = .curl
     public var layout: LayoutMode = .auto
+    /// 灰、夜間背景時，PDF 的黑字白底反過來
+    public var invertsPages: Bool = true
+
+    public static let lineHeightRange = 1.3 ... 2.6
+    public static let marginRange = 0.02 ... 0.22
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case fontSizeIndex, font, theme, autoNight, lineHeight, turnStyle, layout, invertsPages
+        case margin = "marginRatio"
+    }
+
+    /// 0.3.0 以前：行距、邊界各三段
+    private enum OldKeys: String, CodingKey { case lineSpacing, margin }
 
     public var fontSize: Double {
         Self.fontSizes[min(max(fontSizeIndex, 0), Self.fontSizes.count - 1)]
     }
     public var canGrow: Bool { fontSizeIndex < Self.fontSizes.count - 1 }
     public var canShrink: Bool { fontSizeIndex > 0 }
-
-    public var lineHeight: Double { [1.55, 1.8, 2.1][min(max(lineSpacing, 0), 2)] }
 
     public func effectiveTheme(systemIsDark: Bool) -> ReaderTheme {
         autoNight && systemIsDark ? .night : theme
@@ -38,8 +49,15 @@ public struct ReaderAppearance: Codable, Equatable, Sendable {
         font = (try? c.decodeIfPresent(ReaderFont.self, forKey: .font)) ?? d.font
         theme = (try? c.decodeIfPresent(ReaderTheme.self, forKey: .theme)) ?? d.theme
         autoNight = (try? c.decodeIfPresent(Bool.self, forKey: .autoNight)) ?? d.autoNight
-        lineSpacing = (try? c.decodeIfPresent(Int.self, forKey: .lineSpacing)) ?? d.lineSpacing
-        margin = (try? c.decodeIfPresent(Int.self, forKey: .margin)) ?? d.margin
+        let old = try? decoder.container(keyedBy: OldKeys.self)
+        func number(_ key: CodingKeys, _ oldKey: OldKeys, _ steps: [Double], _ range: ClosedRange<Double>, _ def: Double) -> Double {
+            if let v = (try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil, v.isFinite { return min(max(v, range.lowerBound), range.upperBound) }
+            if let i = (try? old?.decodeIfPresent(Int.self, forKey: oldKey)) ?? nil { return steps[min(max(i, 0), steps.count - 1)] }
+            return def
+        }
+        lineHeight = number(.lineHeight, .lineSpacing, [1.55, 1.8, 2.1], Self.lineHeightRange, d.lineHeight)
+        margin = number(.margin, .margin, [0.055, 0.085, 0.12], Self.marginRange, d.margin)
+        invertsPages = (try? c.decodeIfPresent(Bool.self, forKey: .invertsPages)) ?? d.invertsPages
         turnStyle = (try? c.decodeIfPresent(PageTurnStyle.self, forKey: .turnStyle)) ?? d.turnStyle
         layout = (try? c.decodeIfPresent(LayoutMode.self, forKey: .layout)) ?? d.layout
     }
@@ -149,6 +167,16 @@ public enum ReaderTheme: String, Codable, CaseIterable, Sendable, Identifiable {
     }
 
     public var isDark: Bool { self == .gray || self == .night }
+
+    /// PDF 書頁底下的桌面：比紙深一點，看得出紙的邊
+    public var desk: ReaderRGB {
+        switch self {
+        case .white: return ReaderRGB(hex: 0xE4E2DE)
+        case .sepia: return ReaderRGB(hex: 0xDDD0B8)
+        case .gray: return ReaderRGB(hex: 0x2E2E30)
+        case .night: return ReaderRGB(hex: 0x050505)
+        }
+    }
 }
 
 public enum PageTurnStyle: String, Codable, CaseIterable, Sendable, Identifiable {

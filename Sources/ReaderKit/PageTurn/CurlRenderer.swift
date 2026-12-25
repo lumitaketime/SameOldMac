@@ -7,6 +7,12 @@ struct CurlScene {
     /// 畫面大小（點）
     var stage: CGSize
     var paper: SIMD4<Float>
+    /// 書頁以外的地方（EPUB 的紙鋪滿畫面，和紙同色）
+    var desk: SIMD4<Float>
+    /// 書頁四周看得到桌面（PDF）
+    var showsDesk: Bool
+    /// 紙翻過書脊之後淡掉多少（PDF 單頁）
+    var fade: Float
     var spread: Bool
     /// 書脊的 x（點）
     var spineX: CGFloat
@@ -37,8 +43,8 @@ final class CurlRenderer {
 
     private struct SheetUniforms {
         var size: SIMD2<Float>, axis: SIMD2<Float>, n: SIMD2<Float>, origin: SIMD2<Float>, stage: SIMD2<Float>
-        var r: Float, active: Float, dir: Float, spread: Float, show: Float, minShade: Float, edge: Float
-        var paper: SIMD4<Float>
+        var r: Float, active: Float, dir: Float, spread: Float, show: Float, minShade: Float, edge: Float, fade: Float
+        var paper: SIMD4<Float>, desk: SIMD4<Float>
     }
 
     private struct QuadUniforms {
@@ -150,7 +156,7 @@ final class CurlRenderer {
 
         // 下面的頁；影子落在紙正要離開的那一邊
         e.setRenderPipelineState(quadPipeline)
-        func quad(_ rect: CGRect, _ texture: MTLTexture, shadow: Bool) {
+        func quad(_ rect: CGRect, _ texture: MTLTexture, shadow: Bool, edge: Float) {
             var u = QuadUniforms(
                 rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
                 stage: stage, axis: axis, n: n, origin: origin,
@@ -161,15 +167,18 @@ final class CurlRenderer {
             e.setFragmentTexture(texture, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        if let rect = s.backRect, let t = s.underBack { quad(rect, t, shadow: false) }
-        quad(s.forwardRect, s.underForward, shadow: true)
+        if s.showsDesk, let t = solidTexture(s.desk) {
+            quad(CGRect(origin: .zero, size: s.stage), t, shadow: false, edge: edge * (1 - s.fade))
+        }
+        if let rect = s.backRect, let t = s.underBack { quad(rect, t, shadow: false, edge: edge) }
+        quad(s.forwardRect, s.underForward, shadow: true, edge: edge)
 
         // 捲起的紙
         var u = SheetUniforms(
             size: size, axis: axis, n: n, origin: origin, stage: stage,
             r: r, active: s.shape.active ? 1 : 0, dir: Float(s.dir), spread: s.spread ? 1 : 0,
-            show: Float(s.settings.backsideShowThrough), minShade: Float(s.settings.minShade), edge: edge,
-            paper: s.paper)
+            show: Float(s.settings.backsideShowThrough), minShade: Float(s.settings.minShade), edge: edge, fade: s.fade,
+            paper: s.paper, desk: s.desk)
         e.setRenderPipelineState(sheetPipeline)
         e.setVertexBuffer(mesh, offset: 0, index: 0)
         e.setVertexBytes(&u, length: MemoryLayout<SheetUniforms>.stride, index: 1)
@@ -229,7 +238,7 @@ final class CurlRenderer {
 
 extension CurlScene {
     var clearColor: MTLClearColor {
-        MTLClearColor(red: Double(paper.x), green: Double(paper.y), blue: Double(paper.z), alpha: 1)
+        MTLClearColor(red: Double(desk.x), green: Double(desk.y), blue: Double(desk.z), alpha: 1)
     }
 }
 

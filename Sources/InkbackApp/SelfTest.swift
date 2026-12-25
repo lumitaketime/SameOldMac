@@ -63,6 +63,9 @@ final class SelfTest {
         for vertical in [false, true] {
             if let book = books.first(where: { $0.vertical == vertical }) { await runNotes(book, vertical ? "v" : "h") }
         }
+        await runPDF()
+        await runSettings()
+        await runTranslate(books: books)
         await runMaking()
 
         log("")
@@ -230,7 +233,7 @@ final class SelfTest {
         let system = SystemAppearance.shared
         guard let book = books.first(where: { !$0.vertical }) ?? books.first else { return }
 
-        let shelf = host(LibraryView().environment(library).environment(MakingStore.shared).environment(system), size: CGSize(width: 1000, height: 640), title: "書庫")
+        let shelf = host(LibraryView().environment(library).environment(MakingStore.shared).environment(TranslateStore.shared).environment(system), size: CGSize(width: 1000, height: 640), title: "書庫")
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         await capture(shelf, "ui-1-library")
         shelf.close()
@@ -295,12 +298,224 @@ final class SelfTest {
         await capture(w, "ui-5-toc")
         session.setPanel(nil)
 
+        // 拉行距、邊界的滑桿：一直變，最後停在同一段
+        if let before = session.state {
+            let serial = view.stateSerial
+            for i in 0 ... 20 {
+                var b = a
+                (b.lineHeight, b.margin) = (1.8 + Double(i) * 0.037, 0.085 + Double(i) * 0.004)
+                session.setAppearance(b)
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+            if !(await waitShown(view, after: serial, timeout: 15)) { fail("介面測試：拉滑桿之後沒有重新排版") }
+            if session.state?.shows(spine: before.spine, offset: before.position.offset) != true { fail("介面測試：拉滑桿之後沒有停在原來那一段") }
+            await capture(w, "ui-3-reader-loose")
+            session.setAppearance(a)
+        }
+
         let panel = host(AppearancePanel(session: session).environment(library).environment(system),
                          size: CGSize(width: 340, height: 620), title: "Aa")
         try? await Task.sleep(nanoseconds: 700_000_000)
         await capture(panel, "ui-6-appearance")
         panel.close()
         w.close()
+        log("")
+    }
+
+    // MARK: - 直接讀 PDF
+
+    private func runPDF() async {
+        log("## 直接讀 PDF")
+        let library = LibraryStore.shared, making = MakingStore.shared
+        guard let sample = SampleScan.make(vertical: true) else { fail("PDF：產生不了範例掃描檔"); return }
+        let file = output.appendingPathComponent("論語掃描本.pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do { try sample.pdf.write(to: file) } catch { fail("PDF：\(error.localizedDescription)"); return }
+        let ids = await library.addFiles([file])
+        guard let id = ids.first, library.book(id)?.isPDF == true else { fail("PDF：沒有放上書架：\(library.alertMessage ?? "")"); return }
+        if !making.drafts.isEmpty || making.batch != nil { fail("PDF：放上書架時還是跳到轉檔") }
+        await library.waitForDirection(id)
+        guard let book = library.book(id) else { return }
+        log("- 《\(book.title)》封面 \(book.hasCover ? "有" : "沒有")，翻頁方向：\(book.pageOptions?.rightToLeft == true ? "往右（直排）" : "往左")")
+        if book.title != "論語掃描本" || !book.hasCover { fail("PDF：書名或封面不對（\(book.title)）") }
+        if book.pageOptions?.rightToLeft != true { fail("PDF：直排的書沒有改成往右翻") }
+
+        let shelf = host(LibraryView().environment(library).environment(making).environment(TranslateStore.shared).environment(SystemAppearance.shared),
+                         size: CGSize(width: 1000, height: 640), title: "書庫")
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        await capture(shelf, "ui-50-shelf-pdf")
+        shelf.close()
+        library.notice = nil
+
+        guard let (session, w) = await openReader(book, size: CGSize(width: 1100, height: 760), layout: .spread) else { return }
+        let view = session.readerView
+        log("- 共 \(session.totalPages ?? 0) 頁")
+        if (session.totalPages ?? 0) < 5 { fail("PDF：頁數不對（\(session.totalPages ?? 0)）") }
+        await capture(w, "ui-51-pdf-cover")
+        for _ in 0 ..< 2 {
+            let serial = view.stateSerial
+            session.turn(.next)
+            if !(await waitShown(view, after: serial, timeout: 12)) { fail("PDF：往後翻頁沒有反應"); break }
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(w, "ui-52-pdf-spread")
+        if session.state?.pagesShown != 2 { fail("PDF：雙頁只顯示 \(session.state?.pagesShown ?? 0) 頁") }
+        if view.supportsCurl {
+            for (name, forward) in [("next", true), ("previous", false)] {
+                if let image = await view.curlPreview(forward: forward, progress: 0.4, cornerDrag: forward) { save(image, "ui-53-pdf-curl-\(name)") } else { fail("PDF：畫不出仿真翻頁（\(name)）") }
+            }
+        }
+        session.toggleBookmark()
+        session.zoomIn()
+        session.zoomIn()
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if !view.isZoomed { fail("PDF：沒有放大") }
+        await capture(w, "ui-54-pdf-zoom")
+        session.zoomReset()
+        if view.isZoomed { fail("PDF：沒有恢復原來大小") }
+
+        session.searchQuery = "子曰"
+        session.setPanel(.search)
+        _ = await waitUntil(8) { !session.isSearching && session.searchResult != nil }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        if !session.hasNoText { fail("PDF：掃描檔沒有文字，卻沒有說明") }
+        await capture(w, "ui-55-pdf-search")
+        session.setPanel(nil)
+
+        let before = session.state?.position.offset ?? -1
+        var night = session.appearance
+        (night.theme, night.layout) = (.night, .single)
+        var serial = view.stateSerial
+        session.setAppearance(night)
+        _ = await waitShown(view, after: serial, timeout: 12)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        await capture(w, "ui-56-pdf-night")
+        if abs((session.state?.position.offset ?? -9) - before) > 1 { fail("PDF：換成單頁之後跑到別頁（\(before) → \(session.state?.position.offset ?? -9)）") }
+
+        serial = view.stateSerial
+        session.setPageOptions(PageBookOptions(rightToLeft: false, firstPageAlone: false))
+        _ = await waitShown(view, after: serial, timeout: 12)
+        if library.book(id)?.pageOptions?.rightToLeft != false { fail("PDF：改了翻頁方向，沒有記住") }
+        let panel = host(AppearancePanel(session: session).environment(library).environment(SystemAppearance.shared), size: CGSize(width: 300, height: 430), title: "Aa")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(panel, "ui-57-pdf-appearance")
+        panel.close()
+        w.close()
+
+        // 匯出的檔案要和原來的一模一樣
+        let copy = output.appendingPathComponent("匯出.pdf")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        do {
+            try library.copyFile(id, to: copy)
+            if try Data(contentsOf: copy) != sample.pdf { fail("PDF：匯出的檔案和原來不一樣") }
+        } catch { fail("PDF：匯出失敗：\(error.localizedDescription)") }
+
+        // 從書架轉成文字書：書名帶過去，書架上的不動
+        await making.propose(shelf: book)
+        if making.drafts.first?.options.title != book.title { fail("PDF：從書架轉成文字書，沒有出現確認視窗") }
+        making.drafts = []
+        log("")
+    }
+
+    // MARK: - 設定：翻頁預覽
+
+    private func runSettings() async {
+        log("## 設定")
+        let library = LibraryStore.shared
+        let w = host(TurnSettingsView(advanced: true).environment(library), size: CGSize(width: 680, height: 860), title: "設定")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        await capture(w, "ui-60-turn-settings")
+        w.close()
+
+        // 停在翻到一半、放回去、再翻一頁
+        let preview = TurnPreview(PageTurnSettings()), view = preview.view
+        let p = host(TurnPreviewHost(view: view), size: CGSize(width: 636, height: 340), title: "試翻")
+        _ = await waitUntil(15) { view.stateSerial > 0 && view.isIdle }
+        let start = view.stateSerial
+        if view.supportsCurl {
+            preview.changed(.pose(0.45), 0)
+            if !(await waitUntil(5) { view.isInPose }) { fail("設定：調紙張時，書頁沒有停在翻到一半") }
+            for (i, preset) in TurnPreset.all.prefix(3).enumerated() {
+                view.turnSettings = preset.settings
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await capture(p, "ui-61-pose-\(i + 1)")
+            }
+            preview.finished(.pose(0.45))
+            if !(await waitUntil(5) { !view.isInPose && view.isIdle }) { fail("設定：放開滑桿之後，書頁沒有放回去") }
+        }
+        preview.play()
+        if !(await waitUntil(6) { view.stateSerial > start && view.isIdle }) { fail("設定：試翻沒有反應") }
+        p.close()
+
+        library.setTurnSettings(TurnPreset.all[2].settings)
+        library.saveSettingsNow()
+        let saved = (try? String(contentsOf: library.paths.settings, encoding: .utf8)).flatMap { try? PageTurnSettings.parse($0) }
+        if saved != TurnPreset.all[2].settings { fail("設定：翻頁手感沒有存進設定檔") }
+        library.setTurnSettings(PageTurnSettings())
+        log("")
+    }
+
+    // MARK: - 翻譯
+
+    private func runTranslate(books: [BookRecord]) async {
+        log("## 翻譯")
+        let library = LibraryStore.shared, store = TranslateStore.shared, ai = AIStore.shared
+        ai.setForTesting([.claude: .ready(models: AIPrograms.builtInClaude, detail: "Claude Code"), .chatgpt: .signedOut, .gemini: .missing, .local: .missing])
+        guard let book = books.first(where: { !$0.vertical }) else { return }
+
+        // 繁體 → 簡體 → 繁體，都在這台 Mac 上做；原書不動
+        let original = try? Data(contentsOf: library.paths.epub(book.id))
+        library.updatePosition(book.id, position: BookPosition(spine: 2, offset: 30, fraction: 0.2), progress: 0.3)
+        guard let simple = await store.start(book, TranslateOptions(target: .simplified), .convert), let s = library.book(simple) else {
+            fail("翻譯：轉成簡體失敗：\(library.alertMessage ?? "")")
+            return
+        }
+        if (try? BookTranslator.script(of: library.paths.epub(simple))) != .simplified { fail("翻譯：轉出來的不是簡體") }
+        if s.position?.offset != 30 || s.position?.spine != 2 { fail("翻譯：新書沒有從原來讀到的地方開始") }
+        guard let back = await store.start(s, TranslateOptions(target: .traditional), .convert) else { fail("翻譯：轉回繁體失敗"); return }
+        if (try? BookTranslator.script(of: library.paths.epub(back))) != .traditional { fail("翻譯：轉回來的不是繁體") }
+        if (try? Data(contentsOf: library.paths.epub(book.id))) != original { fail("翻譯：原書被改動了") }
+        log("- 《\(book.title)》→《\(s.title)》→《\(library.book(back)?.title ?? "")》")
+
+        for (name, target, choice) in [("ui-70-translate-convert", TranslateTarget.traditional, AIChoice?.none), ("ui-71-translate-ai", .english, AIChoice.standard(.claude))] {
+            let sheet = host(TranslateSheet(book: s, script: .simplified, options: TranslateOptions(target: target, ai: choice)).environment(ai).environment(library),
+                             size: CGSize(width: 620, height: 380), title: "翻譯")
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            await capture(sheet, name)
+            sheet.close()
+        }
+
+        // 用（假的）AI 翻成英文：中途停在用量上限，再繼續做完
+        store.serviceForTesting = { FakeTranslator(choice: $0, limitAfter: 1) }
+        await store.start(book, TranslateOptions(target: .english, ai: AIChoice.standard(.claude)), .ai)
+        _ = await waitUntil(60) { store.jobs.first?.isActive == false }
+        let list = host(MakingView().environment(MakingStore.shared).environment(store).environment(library), size: CGSize(width: 860, height: 300), title: "製書與翻譯")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(list, "ui-72-translate-paused")
+        if store.jobs.first?.phase != .paused { fail("翻譯：用量到上限時沒有停下來：\(store.jobs.first?.statusText ?? "")") }
+        store.serviceForTesting = { FakeTranslator(choice: $0, limitAfter: .max) }
+        if let job = store.jobs.first { store.resume(job.id) }
+        _ = await waitUntil(90) { store.jobs.first?.isActive == false }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await capture(list, "ui-73-translate-done")
+        list.close()
+        store.serviceForTesting = nil
+        guard let job = store.jobs.first, job.phase == .done, let id = job.info.resultID, let made = library.book(id) else {
+            fail("翻譯：沒有做完：\(store.jobs.first?.statusText ?? "沒有工作")")
+            return
+        }
+        log("- \(job.title)：\(job.statusText)；書架上寫「\(made.note ?? "")」")
+        if made.note?.contains("Claude Opus") != true { fail("翻譯：沒有寫出翻譯的模型") }
+        if let (session, w) = await openReader(made, size: CGSize(width: 1000, height: 640), layout: .spread) {
+            let serial = session.readerView.stateSerial
+            session.turn(.next)
+            _ = await waitShown(session.readerView, after: serial, timeout: 12)
+            await capture(w, "ui-74-translated")
+            w.close()
+        }
+        for x in [simple, back, id] { library.remove(x) }
+        store.remove(job.id)
+        library.updatePosition(book.id, position: BookPosition(spine: 0, offset: 0, fraction: 0), progress: 0)
         log("")
     }
 
@@ -312,12 +527,13 @@ final class SelfTest {
         guard let sample = SampleScan.make(vertical: true) else { fail("製書測試：產生不了範例掃描檔"); return }
         let pdf = output.appendingPathComponent("論語讀本.pdf")
         do { try sample.pdf.write(to: pdf) } catch { fail("製書測試：\(error.localizedDescription)"); return }
-        _ = await library.addFiles([pdf])
+        _ = await library.addFiles([pdf], convert: true)
         guard let draft = making.drafts.first else { fail("製書測試：拖入 PDF 沒有出現確認視窗：\(library.alertMessage ?? "")"); return }
         let ai = AIStore.shared
-        ai.setForTesting([.claude: .ready(models: [AIModelOption(id: "opus", name: "Opus", note: "建議", efforts: ["low", "medium", "high"])], detail: "Claude Code"),
+        ai.setForTesting([.claude: .ready(models: AIPrograms.builtInClaude, detail: "Claude Code"),
                           .chatgpt: .signedOut, .gemini: .missing,
-                          .local: .ready(models: [AIModelOption(id: "qwen/qwen3.8-27b", name: "qwen3.8-27b", note: "已載入")], detail: "LM Studio")])
+                          .local: .ready(models: [AIModelOption(id: "qwen/qwen3.8-27b", name: "qwen3.8-27b", note: "已載入")], detail: "LM Studio")],
+                         answers: [.claude: .init(text: "剛才回答的是 Claude Opus 5.6（3 秒）", isGood: true)])
         let sheet = host(MakeSheet(draft: draft).environment(ai), size: CGSize(width: 660, height: 560), title: "把掃描 PDF 轉成書")
         try? await Task.sleep(nanoseconds: 700_000_000)
         await capture(sheet, "ui-7-make-sheet")
@@ -325,14 +541,14 @@ final class SelfTest {
         var withAI = draft
         withAI.options.ai = AIPlan(scan: AIChoice.standard(.claude), proof: AIChoice.standard(.chatgpt))
         let sheet2 = host(MakeSheet(draft: withAI).environment(ai), size: CGSize(width: 660, height: 560), title: "把掃描 PDF 轉成書")
-        let settings = host(AISettingsView().environment(ai), size: CGSize(width: 640, height: 560), title: "設定")
+        let settings = host(AISettingsView().environment(ai), size: CGSize(width: 680, height: 760), title: "設定")
         try? await Task.sleep(nanoseconds: 700_000_000)
         await capture(sheet2, "ui-12-make-sheet-ai")
         await capture(settings, "ui-13-ai-settings")
         sheet2.close()
         settings.close()
 
-        let list = host(MakingView().environment(making).environment(library), size: CGSize(width: 860, height: 300), title: "製書中")
+        let list = host(MakingView().environment(making).environment(TranslateStore.shared).environment(library), size: CGSize(width: 860, height: 300), title: "製書與翻譯")
         let start = Date()
         await making.start(draft)
         _ = await waitUntil(60) { (making.jobs.first?.done ?? 0) >= 2 }
@@ -389,8 +605,12 @@ final class SelfTest {
         a.autoNight = false
         a.theme = .white
         library.setAppearance(a)
-        let session = ReaderSession(bookID: book.id, epubURL: library.paths.epub(book.id), cacheURL: library.paths.cache(book.id), position: nil,
+        let session = ReaderSession(bookID: book.id, epubURL: library.paths.file(book), cacheURL: library.paths.cache(book.id), content: book.content ?? .epub,
+                                    title: book.title, author: book.author, pageOptions: book.pageOptions ?? PageBookOptions(), position: nil,
                                     notes: library.notes(book.id), appearance: a, turnSettings: PageTurnSettings())
+        session.onPageOptionsChange = { [weak session] o in
+            if let session { LibraryStore.shared.setPageOptions(session.bookID, o) }
+        }
         session.onPositionChange = { [weak session] p, x in
             if let session { LibraryStore.shared.updatePosition(session.bookID, position: p, progress: x) }
         }
@@ -641,7 +861,7 @@ final class SelfTest {
             try fm.createDirectory(at: folder.appendingPathComponent("下冊"), withIntermediateDirectories: true)
             for name in ["論語讀本.pdf", "論語讀本（二）.pdf", "下冊/論語讀本（三）.pdf"] { try fm.copyItem(at: pdf, to: folder.appendingPathComponent(name)) }
         } catch { fail("整批：\(error.localizedDescription)"); return }
-        await LibraryStore.shared.addFiles([folder])
+        await LibraryStore.shared.addFiles([folder], convert: true)
         guard var batch = making.batch, batch.items.count == 3 else { fail("整批：拖入資料夾沒有出現清單（\(making.batch?.items.count ?? 0) 份）"); return }
         if batch.items.filter(\.known).map(\.draft.url.lastPathComponent) != ["論語讀本.pdf"] || batch.chosen.count != 2 { fail("整批：做過的 PDF 沒有自動取消勾選") }
         let sheet = host(BatchSheet(batch: batch).environment(AIStore.shared), size: CGSize(width: 720, height: 560), title: "整批")
@@ -652,7 +872,7 @@ final class SelfTest {
         // 只做前兩頁，看排隊、全部停止、全部繼續
         for i in batch.items.indices { batch.items[i].draft.options.lastPage = 2 }
         batch.direction = .vertical
-        let list = host(MakingView().environment(making).environment(LibraryStore.shared), size: CGSize(width: 860, height: 420), title: "製書中")
+        let list = host(MakingView().environment(making).environment(TranslateStore.shared).environment(LibraryStore.shared), size: CGSize(width: 860, height: 420), title: "製書與翻譯")
         await making.start(batch)
         making.stopAll()
         _ = await waitUntil(60) { making.stoppable.isEmpty }
@@ -702,7 +922,7 @@ final class SelfTest {
         making.serviceForTesting = { FakeAI(choice: $0, truth: truth, limitAfter: 1) }
         making.review(job.id, plan, redo: false)
         guard let first = await finished(), first.phase == .done, first.info.aiProblem != nil else { fail("AI 測試：用量到上限時沒有照樣做成書"); return }
-        let list = host(MakingView().environment(making).environment(LibraryStore.shared), size: CGSize(width: 860, height: 300), title: "製書中")
+        let list = host(MakingView().environment(making).environment(TranslateStore.shared).environment(LibraryStore.shared), size: CGSize(width: 860, height: 300), title: "製書與翻譯")
         try? await Task.sleep(nanoseconds: 500_000_000)
         await capture(list, "ui-14-ai-stopped")
         making.serviceForTesting = { FakeAI(choice: $0, truth: truth, limitAfter: .max) }
@@ -715,6 +935,7 @@ final class SelfTest {
         await capture(list, "ui-15-ai-done")
         list.close()
         let after = rate()
+        if !message.hasPrefix("Claude Opus") { fail("AI 測試：結果沒有寫出模型全名：\(message)") }
         log(String(format: "- 假 AI 看圖核對：\(message)，錯字率 %.2f%% → %.2f%%", before * 100, after * 100))
         if after > before { fail("AI 測試：核對之後錯字反而變多") }
 
@@ -922,4 +1143,26 @@ private final class FakeAI: AIService, @unchecked Sendable {
         guard cost[end] * 3 <= line.count, start[end] < end else { return String(line) }
         return String(truth[start[end] ..< end])
     }
+}
+
+/// 假的翻譯：前面加上 EN，其他照抄
+private final class FakeTranslator: AIService, @unchecked Sendable {
+    let choice: AIChoice
+    let parallel = 1
+    private let limitAfter: Int
+    private var asked = 0
+
+    init(choice: AIChoice, limitAfter: Int) { (self.choice, self.limitAfter) = (choice, limitAfter) }
+
+    func ask(_ r: AIRequest) throws -> AIReply {
+        asked += 1
+        if asked > limitAfter { throw AIError.limit(choice.provider, "測試") }
+        let items = r.prompt.split(separator: "\n").compactMap { row -> [String: Any]? in
+            let p = row.split(separator: "\t", maxSplits: 1)
+            return p.count == 2 ? Int(p[0]).map { ["id": $0, "text": "EN " + String(p[1])] } : nil
+        }
+        return AIReply(json: try JSONSerialization.data(withJSONObject: ["items": items, "names": [Any]()]), usage: AIUsage(input: 3000, output: 2000), model: "claude-opus-5-6")
+    }
+
+    func cancel() {}
 }

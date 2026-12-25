@@ -9,6 +9,8 @@ struct MakeDraft: Identifiable {
     let pageCount: Int
     var options: MakeOptions
     var preview: NSImage?
+    /// 原本的檔名（從書架拿來轉的，檔名是一串代號，改記書名）
+    var sourceName = ""
 }
 
 /// 一次拖進好幾份 PDF（或一個資料夾）：列成一張表，共用的選項設定一次
@@ -60,7 +62,7 @@ struct MakeJob: Identifiable {
         case .waiting: return "排隊中"
         case .recognizing: return total == 0 ? "正在準備…" : "辨識文字：\(done)／\(total) 頁"
         case .reviewing:
-            let who = (stage == .scan ? info.options.ai?.scan : info.options.ai?.proof)?.provider.name ?? "AI"
+            let who = (stage == .scan ? info.options.ai?.scan : info.options.ai?.proof)?.label ?? "AI"
             return total == 0 ? "正在連接 \(who)…" : "\(who) \(stage?.name ?? "核對")：\(done)／\(total) 頁"
         case .exporting: return "正在整理章節、產生 EPUB…"
         case .paused:
@@ -135,6 +137,18 @@ final class MakingStore {
 
     // MARK: - 加入
 
+    /// 書架上的 PDF 轉成文字書；書架上那一份不動
+    func propose(shelf book: BookRecord) async {
+        WindowOpener.openLibrary()
+        let count = drafts.count
+        await propose([LibraryStore.shared.paths.file(book)])
+        guard drafts.count > count else { return }
+        drafts[drafts.count - 1].options.title = book.title
+        drafts[drafts.count - 1].options.author = book.author
+        drafts[drafts.count - 1].sourceName = book.title + ".pdf"
+        if book.vertical { drafts[drafts.count - 1].options.direction = .vertical }
+    }
+
     /// 拖進來的 PDF：先跳出確認視窗；一次好幾份就列成一張表
     func propose(_ urls: [URL]) async {
         var errors: [String] = [], found: [MakeDraft] = []
@@ -154,6 +168,7 @@ final class MakingStore {
                 var draft = MakeDraft(url: url, pageCount: count, options: MakeOptions(title: useful ?? fileName, author: author ?? ""))
                 let ai = AIStore.shared.settings.plan
                 draft.options.ai = ai.isEmpty ? nil : ai
+                draft.sourceName = url.lastPathComponent
                 draft.preview = jpeg.flatMap(NSImage.init(data:))
                 found.append(draft)
             } catch {
@@ -162,7 +177,7 @@ final class MakingStore {
         }
         if found.count > 1 {
             batch = MakeBatch(items: found.map { d in
-                let known = jobs.contains { $0.info.sourceName == d.url.lastPathComponent && $0.info.pageCount == d.pageCount }
+                let known = jobs.contains { $0.info.sourceName == d.sourceName && $0.info.pageCount == d.pageCount }
                 return MakeBatch.Item(draft: d, included: !known, known: known)
             }, ai: found[0].options.ai)
         } else {
@@ -190,7 +205,7 @@ final class MakingStore {
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let id = stamp.string(from: Date()) + "-" + String(UUID().uuidString.prefix(4)).lowercased()
-        let info = MakeProject.Info(id: id, sourceName: draft.url.lastPathComponent, pageCount: draft.pageCount, options: draft.options)
+        let info = MakeProject.Info(id: id, sourceName: draft.sourceName, pageCount: draft.pageCount, options: draft.options)
         let p = project(id), source = draft.url
         do {
             try p.saveInfo(info)

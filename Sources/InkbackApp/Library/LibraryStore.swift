@@ -3,7 +3,7 @@ import Observation
 import InkbackCore
 import ReaderKit
 
-/// 書架上的一本書
+/// 書架上的一本書：EPUB，或直接拿來讀的 PDF
 struct BookRecord: Codable, Identifiable, Equatable {
     /// 書檔內容的指紋，也是 Books/ 裡的檔名
     var id: String
@@ -17,7 +17,14 @@ struct BookRecord: Codable, Identifiable, Equatable {
     var vertical: Bool = false
     var hasCover: Bool = false
     var isSample: Bool = false
+    /// 沒寫的是 EPUB（0.3 版以前的書庫）
+    var content: ReaderContent?
+    /// PDF 的翻頁方向、封面要不要自己一頁
+    var pageOptions: PageBookOptions?
+    /// 「由 Claude Opus 5.6 翻譯」；不是翻譯來的書是 nil
+    var note: String?
 
+    var isPDF: Bool { content == .pdf }
     var isNew: Bool { lastOpened == nil }
     var isFinished: Bool { progress >= 0.995 }
     var percent: Int { min(99, Int((progress * 100).rounded(.down))) }
@@ -30,7 +37,7 @@ enum ShelfFilter: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .recent: return "最近閱讀"
         case .all: return "全部書籍"
-        case .making: return "製書中"
+        case .making: return "製書與翻譯"
         }
     }
     var symbol: String {
@@ -67,6 +74,8 @@ struct LibraryPaths {
     var books: URL { library.appendingPathComponent("Books", isDirectory: true) }
     /// 製書的工作資料夾
     var projects: URL { library.appendingPathComponent("Projects", isDirectory: true) }
+    /// 用 AI 翻譯的工作資料夾
+    var translations: URL { library.appendingPathComponent("Translations", isDirectory: true) }
     /// 書籤、螢光筆、筆記；從書庫移除書時保留
     func notes(_ id: String) -> URL { library.appendingPathComponent("Notes/\(id).json") }
     var settings: URL { library.appendingPathComponent("settings.json") }
@@ -74,6 +83,9 @@ struct LibraryPaths {
     var covers: URL { support.appendingPathComponent("Covers", isDirectory: true) }
 
     func epub(_ id: String) -> URL { books.appendingPathComponent("\(id).epub") }
+    func pdf(_ id: String) -> URL { books.appendingPathComponent("\(id).pdf") }
+    /// 書檔
+    func file(_ b: BookRecord) -> URL { b.isPDF ? pdf(b.id) : epub(b.id) }
     func cover(_ id: String) -> URL { covers.appendingPathComponent(id) }
     func cache(_ id: String) -> URL { caches.appendingPathComponent("Books/\(id)", isDirectory: true) }
 
@@ -122,6 +134,16 @@ private struct ImportedBook: Sendable {
     var vertical: Bool
     var hasCover: Bool
     var alreadyThere: Bool
+    var content = ReaderContent.epub
+}
+
+/// 加入或做好一本書之後，書架下緣的一句話
+struct ShelfNotice: Equatable, Identifiable {
+    let id = UUID()
+    var text: String
+    var bookID: String?
+    /// PDF：順便問要不要轉成文字書
+    var canConvert = false
 }
 
 /// 書庫：書架上的書、閱讀進度、閱讀外觀與翻頁設定
@@ -139,11 +161,13 @@ final class LibraryStore {
     private(set) var sort: ShelfSort = .recent
     /// 匯入失敗等要顯示給使用者的訊息
     var alertMessage: String?
+    var notice: ShelfNotice?
     /// 封面圖的快取，避免捲動書架時一直讀檔
     @ObservationIgnored private var coverCache: [String: NSImage] = [:]
     @ObservationIgnored private var samplesVersionDone = 0
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
+    @ObservationIgnored private var directionTasks: [String: Task<Void, Never>] = [:]
 
     private init() {
         paths = LibraryPaths.standard()
@@ -164,7 +188,7 @@ final class LibraryStore {
         do {
             let file = try decoder.decode(LibraryFile.self, from: data)
             // 書檔被刪掉的就不顯示
-            books = file.books.filter { fm.fileExists(atPath: paths.epub($0.id).path) }
+            books = file.books.filter { fm.fileExists(atPath: paths.file($0).path) }
             samplesVersionDone = file.samplesVersion
             sort = file.sort
         } catch {
@@ -310,7 +334,7 @@ final class LibraryStore {
         switch filter {
         case .recent: return books.filter { $0.lastOpened != nil }.count
         case .all: return books.count
-        case .making: return MakingStore.shared.activeCount
+        case .making: return MakingStore.shared.activeCount + TranslateStore.shared.activeCount
         }
     }
 
@@ -357,13 +381,143 @@ final class LibraryStore {
         if !failed.isEmpty { NSLog("Inkback：範例書加入失敗：\(failed)") }
     }
 
-    /// 拖進來或選取的檔案、資料夾：PDF 拿去轉成書，其他當成 EPUB 加入
+    /// 拖進來或選取的檔案、資料夾：EPUB 和 PDF 都直接放上書架。convert 是 true（拖到「製書」頁）時，PDF 拿去轉成文字書。
     @discardableResult
-    func addFiles(_ urls: [URL]) async -> [String] {
+    func addFiles(_ urls: [URL], convert: Bool = false) async -> [String] {
         let found = await Task.detached(priority: .userInitiated) { FileCollector(urls) }.value
         if found.isEmpty, !urls.isEmpty { alertMessage = "資料夾裡沒有找到 EPUB 或 PDF。" }
-        if !found.pdfs.isEmpty { await MakingStore.shared.propose(found.pdfs) }
-        return found.books.isEmpty ? [] : await importBooks(found.books)
+        var ids: [String] = []
+        if !found.pdfs.isEmpty {
+            if convert { await MakingStore.shared.propose(found.pdfs) } else { ids += await importPDFs(found.pdfs) }
+        }
+        if !found.books.isEmpty { ids += await importBooks(found.books) }
+        return ids
+    }
+
+    /// PDF 直接放上書架來讀，不辨識文字
+    @discardableResult
+    func importPDFs(_ urls: [URL]) async -> [String] {
+        isImporting = true
+        defer { isImporting = false }
+        var ids: [String] = [], errors: [String] = []
+        for url in urls {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do { ids.append(try await importPDF(url)) } catch {
+                errors.append("「\(url.lastPathComponent)」：\(error.localizedDescription)")
+            }
+        }
+        if !errors.isEmpty { alertMessage = "下列檔案無法加入書庫：\n\n" + errors.joined(separator: "\n") }
+        if let id = ids.last, let b = book(id) {
+            notice = ids.count == 1 ? ShelfNotice(text: "《\(b.title)》已放上書架", bookID: id, canConvert: true)
+                : ShelfNotice(text: "\(ids.count) 份 PDF 已放上書架")
+        }
+        return ids
+    }
+
+    private func importPDF(_ url: URL) async throws -> String {
+        let paths = self.paths, existing = Set(books.map(\.id))
+        let result = try await Task.detached(priority: .userInitiated) { () throws -> ImportedBook in
+            let id = BookFiles.fingerprint(try Data(contentsOf: url, options: .mappedIfSafe))
+            if existing.contains(id) { return ImportedBook(id: id, title: "", author: "", vertical: false, hasCover: false, alreadyThere: true) }
+            let pdf = try PDFBook(url: url)
+            let fm = FileManager.default
+            try fm.createDirectory(at: paths.books, withIntermediateDirectories: true)
+            let target = paths.pdf(id)
+            try? fm.removeItem(at: target)
+            try fm.copyItem(at: url, to: target)
+            var hasCover = false
+            if let image = pdf.cover(), let png = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
+                try? fm.createDirectory(at: paths.covers, withIntermediateDirectories: true)
+                hasCover = (try? png.write(to: paths.cover(id), options: .atomic)) != nil
+            }
+            // 掃描軟體常把檔名或「untitled」寫進 PDF 的書名，檔名通常比較準
+            let title = pdf.title.flatMap { t in t.contains(where: TextCleaner.isCJK) ? t : nil } ?? url.deletingPathExtension().lastPathComponent
+            return ImportedBook(id: id, title: title, author: pdf.author ?? "", vertical: false, hasCover: hasCover, alreadyThere: false, content: .pdf)
+        }.value
+        if result.alreadyThere || books.contains(where: { $0.id == result.id }) { return result.id }
+        var record = BookRecord(id: result.id, title: result.title, author: result.author, added: Date())
+        record.hasCover = result.hasCover
+        record.content = .pdf
+        record.pageOptions = PageBookOptions()
+        books.append(record)
+        saveNow()
+        findDirection(result.id)
+        return result.id
+    }
+
+    /// 在背景看幾頁：直排的書改成由右往左翻
+    private func findDirection(_ id: String) {
+        let url = paths.pdf(id)
+        directionTasks[id] = Task {
+            let vertical = await Task.detached(priority: .utility) { () -> Bool in
+                guard let pages = try? PDFPages(url: url), pages.pageCount > 0 else { return false }
+                return BookMaker.orientation(of: pages, pages: 1 ... pages.pageCount) == .vertical
+            }.value
+            directionTasks[id] = nil
+            // 使用者已經自己改過就不動
+            guard vertical, let i = books.firstIndex(where: { $0.id == id }), books[i].pageOptions == PageBookOptions() else { return }
+            books[i].pageOptions?.rightToLeft = true
+            books[i].vertical = true
+            scheduleSave()
+        }
+    }
+
+    /// 等方向判斷完（自動測試用）
+    func waitForDirection(_ id: String) async { await directionTasks[id]?.value }
+
+    func setPageOptions(_ id: String, _ o: PageBookOptions) {
+        guard let i = books.firstIndex(where: { $0.id == id }), books[i].pageOptions != o else { return }
+        books[i].pageOptions = o
+        scheduleSave()
+    }
+
+    /// 翻譯好的書放上書架，從原書讀到的地方開始
+    func addTranslation(_ t: TranslatedBook, of source: String, note: String?, sameLength: Bool) async throws -> String {
+        let id = try await importData(t.epub, displayName: t.title, isSample: false)
+        guard let i = books.firstIndex(where: { $0.id == id }) else { return id }
+        books[i].note = note
+        if let old = book(source), let p = old.position {
+            // 簡繁互換字數不變，可以停在同一個字；翻成別的語言只能回到同一章
+            books[i].position = sameLength ? p : BookPosition(spine: p.spine, offset: 0, fraction: 0)
+            books[i].progress = sameLength ? old.progress : 0
+        }
+        scheduleSave()
+        return id
+    }
+
+    // MARK: - 匯出
+
+    /// 匯出書檔；回傳存到哪裡，取消是 nil
+    @discardableResult
+    func export(_ id: String) -> URL? {
+        guard let b = book(id) else { return nil }
+        let panel = NSSavePanel()
+        panel.title = "匯出"
+        panel.prompt = "匯出"
+        panel.message = b.isPDF ? "把這份 PDF 另存一份" : "把這本書存成 EPUB，可以放進 Apple「書籍」、傳到手機或其他閱讀器"
+        panel.nameFieldStringValue = Self.fileName(b)
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let target = panel.url else { return nil }
+        do {
+            try copyFile(id, to: target)
+            notice = ShelfNotice(text: "已匯出「\(target.lastPathComponent)」")
+            return target
+        } catch {
+            alertMessage = "無法匯出：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// 書名當檔名；檔名不能有的字換掉
+    static func fileName(_ b: BookRecord) -> String {
+        let name = b.title.replacingOccurrences(of: "/", with: "／").replacingOccurrences(of: ":", with: "：")
+        return (name.hasPrefix(".") ? "_" + name : name) + (b.isPDF ? ".pdf" : ".epub")
+    }
+
+    func copyFile(_ id: String, to target: URL) throws {
+        guard let b = book(id) else { throw CocoaError(.fileNoSuchFile) }
+        try Data(contentsOf: paths.file(b), options: .mappedIfSafe).write(to: target, options: .atomic)
     }
 
     /// 製書完成的 EPUB 放上書架；重新輸出時換掉舊的那本
@@ -482,7 +636,7 @@ final class LibraryStore {
 
     func remove(_ id: String) {
         let fm = FileManager.default
-        try? fm.removeItem(at: paths.epub(id))
+        if let b = book(id) { try? fm.removeItem(at: paths.file(b)) }
         try? fm.removeItem(at: paths.cover(id))
         try? fm.removeItem(at: paths.cache(id))
         coverCache[id] = nil
